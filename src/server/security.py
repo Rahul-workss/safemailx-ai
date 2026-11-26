@@ -214,6 +214,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if not SAFEMAILX_PRODUCTION or request.url.path in {
             "/api/health",
             "/api/health/llm",
+            "/api/gmail/oauth/status",
+            "/api/outlook/oauth/status",
+            "/api/scans",
         }:
             return await call_next(request)
         client_host = request.client.host if request.client else "unknown"

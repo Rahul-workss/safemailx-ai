@@ -8,7 +8,7 @@ from forwarding_bot import send_reply_email
 from server.gmail_oauth import build_gmail_service_from_blob
 from server.gmail_labels import apply_result_label, ensure_safemailx_label_ids
 from server.notifications import send_push_notifications
-from server.queue import QUEUE_NAME
+from server.queue import QUEUE_NAME, _fallback_queue, is_redis_unavailable, _mark_redis_unavailable, _mark_redis_available
 from server.repository import ScanRepository
 from server.scan_service import ScanService
 from server.settings import REDIS_URL
@@ -433,6 +433,29 @@ def run_worker() -> None:
     while True:
         scan_id = None
         job = None
+
+        # ── In-memory fallback path (when Redis quota/connection is unavailable) ──
+        if is_redis_unavailable():
+            try:
+                job = _fallback_queue.get(timeout=5)
+                scan_id = job.get("scan_id")
+                print(f"[WORKER] Processing job from in-memory fallback queue (scan_id={scan_id})")
+                process_scan_job(job, service=service, repository=repository)
+            except Exception:
+                # queue.Empty on timeout — normal, just loop again
+                pass
+
+            # Periodically retry Redis so we switch back when quota resets
+            try:
+                _probe = redis.from_url(REDIS_URL, socket_connect_timeout=3, socket_timeout=3)
+                _probe.ping()
+                _mark_redis_available()
+                print("[WORKER] Redis is back online — resuming Redis queue.")
+            except Exception:
+                pass  # Still unavailable, stay in fallback mode
+            continue
+
+        # ── Normal Redis path ──
         # Recreate the Redis client each iteration so a dropped
         # Render/cloud Redis connection never permanently stalls the worker.
         try:
@@ -455,8 +478,9 @@ def run_worker() -> None:
             # Expected in some environments when blpop hits the 5s timeout
             pass
         except redis.RedisError as exc:
-            print(f"[WORKER] Redis error: {exc}")
-            time.sleep(5)
+            print(f"[WORKER] Redis error: {exc} — switching to in-memory fallback.")
+            _mark_redis_unavailable()
+            time.sleep(2)
         except Exception as exc:
             print(f"[WORKER] Job loop error: {exc}")
             time.sleep(2)
