@@ -145,7 +145,11 @@ def enqueue_labeled_outlook_messages(
     return enqueued
 
 
-def run_outlook_auto_poller() -> None:
+def run_outlook_auto_poller(
+    *,
+    repository: Any | None = None,
+    scan_queue: Any | None = None,
+) -> None:
     """Auto-poll ALL connected Outlook users in a single loop.
 
     Runs as a daemon thread when OUTLOOK_AUTO_POLL_ENABLED=true.
@@ -154,12 +158,12 @@ def run_outlook_auto_poller() -> None:
     from server.repository import ScanRepository
     from server.queue import ScanQueue
 
+    repository = repository or ScanRepository()
+    scan_queue = scan_queue or ScanQueue()
     logger.info("[OUTLOOK POLLER] Starting auto-poller (interval=%ds)", OUTLOOK_POLL_INTERVAL_SECONDS)
 
     while True:
         try:
-            repository = ScanRepository()
-            scan_queue = ScanQueue()
             if OUTLOOK_AUTO_POLL_ENABLED:
                 user_ids = repository.list_outlook_user_ids(active_only=True)
                 for user_id in user_ids:

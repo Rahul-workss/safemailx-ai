@@ -1,5 +1,8 @@
 import json
+import queue
 import sqlite3
+import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -8,6 +11,30 @@ from typing import Any
 
 from server.settings import DATABASE_URL
 from utils.config import PROJECT_ROOT
+
+
+_PG_POOL_MAX_SIZE = 10
+_PG_IDLE_CHECK_SECONDS = 60.0
+_pg_pools_lock = threading.Lock()
+_pg_pools: dict[str, queue.LifoQueue[tuple[Any, float]]] = {}
+_init_lock = threading.Lock()
+_initialized_pg_urls: set[str] = set()
+
+
+def _pg_pool(database_url: str) -> queue.LifoQueue[tuple[Any, float]]:
+    with _pg_pools_lock:
+        pool = _pg_pools.get(database_url)
+        if pool is None:
+            pool = queue.LifoQueue(maxsize=_PG_POOL_MAX_SIZE)
+            _pg_pools[database_url] = pool
+        return pool
+
+
+def _close_quietly(conn: Any) -> None:
+    try:
+        conn.close()
+    except Exception:
+        pass
 
 
 def _sqlite_path() -> Path:
@@ -26,7 +53,14 @@ class ScanRepository:
         self.db_path = _sqlite_path()
         if not self.is_postgres:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_db()
+            self._init_db()
+            return
+        # Run Postgres schema/migration DDL once per database URL per process so
+        # background threads and helper callers never re-acquire table locks.
+        with _init_lock:
+            if self.database_url not in _initialized_pg_urls:
+                self._init_db()
+                _initialized_pg_urls.add(self.database_url)
 
     def _connect(self):
         if self.is_postgres:
@@ -35,20 +69,67 @@ class ScanRepository:
                 from psycopg.rows import dict_row
             except ImportError as exc:
                 raise RuntimeError("psycopg is required for PostgreSQL DATABASE_URL") from exc
-            return psycopg.connect(self.database_url, row_factory=dict_row)
+            return psycopg.connect(self.database_url, row_factory=dict_row, connect_timeout=5)
         return sqlite3.connect(self.db_path)
+
+    def _checkout_pg(self):
+        pool = _pg_pool(self.database_url)
+        now = time.monotonic()
+        while True:
+            try:
+                conn, last_used = pool.get_nowait()
+            except queue.Empty:
+                return self._connect()
+            if getattr(conn, "closed", False):
+                _close_quietly(conn)
+                continue
+            if now - last_used > _PG_IDLE_CHECK_SECONDS:
+                try:
+                    conn.execute("SELECT 1")
+                    conn.rollback()
+                except Exception:
+                    _close_quietly(conn)
+                    continue
+            return conn
+
+    def _checkin_pg(self, conn: Any, *, broken: bool) -> None:
+        if broken or getattr(conn, "closed", False):
+            _close_quietly(conn)
+            return
+        try:
+            _pg_pool(self.database_url).put_nowait((conn, time.monotonic()))
+        except queue.Full:
+            _close_quietly(conn)
 
     @contextmanager
     def _db(self):
-        conn = self._connect()
+        if not self.is_postgres:
+            conn = self._connect()
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+            return
+
+        conn = self._checkout_pg()
+        broken = False
         try:
             yield conn
             conn.commit()
-        except Exception:
-            conn.rollback()
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                broken = True
+            if exc.__class__.__name__ in {"OperationalError", "InterfaceError"} or getattr(conn, "closed", False):
+                broken = True
             raise
         finally:
-            conn.close()
+            self._checkin_pg(conn, broken=broken)
 
     def _init_db(self) -> None:
         try:
@@ -244,6 +325,10 @@ class ScanRepository:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_sf_user_fp "
                     "ON scan_fingerprints (user_id, fingerprint, created_at)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_scans_user_created "
+                    "ON scans (user_id, created_at DESC)"
                 )
                 conn.execute(
                     """
@@ -488,7 +573,13 @@ class ScanRepository:
             if not self.is_postgres:
                 conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                f"SELECT * FROM scans WHERE user_id = {placeholder} ORDER BY created_at DESC",
+                f"""
+                SELECT id, user_id, subject, sender, final_label, final_score,
+                       llm_used, degraded, report_pdf, report_json, created_at
+                FROM scans
+                WHERE user_id = {placeholder}
+                ORDER BY created_at DESC
+                """,
                 (user_id,),
             ).fetchall()
         return [self._row_to_summary(row) for row in rows]

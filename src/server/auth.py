@@ -25,6 +25,7 @@ from server.settings import (
     SAFEMAILX_PRODUCTION,
     SAFEMAILX_REQUIRE_AUTH,
 )
+from server.redis_pool import get_redis_client, trip_redis_cooldown
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -92,11 +93,7 @@ def create_refresh_token(email: str, user_id: str) -> str | None:
 
 
 def _revocation_client():
-    try:
-        import redis
-        return redis.from_url(REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
-    except Exception:
-        return None
+    return get_redis_client(REDIS_URL, connect_timeout=1.0, socket_timeout=1.0)
 
 
 def _is_revoked(payload: dict[str, Any]) -> bool:
@@ -108,7 +105,8 @@ def _is_revoked(payload: dict[str, Any]) -> bool:
         return False
     try:
         return bool(client.exists(f"safemailx:revoked:{jti}"))
-    except Exception:
+    except Exception as exc:
+        trip_redis_cooldown(REDIS_URL, str(exc), require_write_probe=True)
         # Fall back to ignoring revocation during a Redis outage to avoid 100% downtime
         return False
 
@@ -124,7 +122,7 @@ def revoke_token(payload: dict[str, Any]) -> None:
     try:
         client.setex(f"safemailx:revoked:{jti}", remaining, "1")
     except Exception as exc:
-        pass
+        trip_redis_cooldown(REDIS_URL, str(exc), require_write_probe=True)
 
 
 def create_ws_ticket(user_id: str, scan_id: str, expires_seconds: int = 60) -> str:
@@ -135,6 +133,7 @@ def create_ws_ticket(user_id: str, scan_id: str, expires_seconds: int = 60) -> s
     try:
         client.setex(f"safemailx:ws-ticket:{ticket}", expires_seconds, f"{user_id}:{scan_id}")
     except Exception as exc:
+        trip_redis_cooldown(REDIS_URL, str(exc), require_write_probe=True)
         raise HTTPException(status_code=503, detail="Realtime scan updates unavailable") from exc
     return ticket
 
@@ -159,7 +158,8 @@ def consume_ws_ticket(ticket: str, scan_id: str) -> str | None:
         if hmac.compare_digest(stored_scan_id, scan_id):
             return owner_id
         return None
-    except Exception:
+    except Exception as exc:
+        trip_redis_cooldown(REDIS_URL, str(exc), require_write_probe=True)
         return None
 
 
@@ -187,7 +187,8 @@ def create_oauth_exchange_code(
                 json.dumps(payload),
             )
             stored_in_redis = True
-        except Exception:
+        except Exception as exc:
+            trip_redis_cooldown(REDIS_URL, str(exc), require_write_probe=True)
             pass  # Fall through to local memory
     if not stored_in_redis and durable_store and durable_store(code, payload, expires_seconds):
         return code
@@ -222,7 +223,8 @@ def consume_oauth_exchange_code(
                     isinstance(payload.get(k), str) and payload[k] for k in ("email", "uid")
                 ):
                     return payload
-        except Exception:
+        except Exception as exc:
+            trip_redis_cooldown(REDIS_URL, str(exc), require_write_probe=True)
             pass  # Fall through to local memory
 
     if durable_consumer:
@@ -252,7 +254,8 @@ def consume_oauth_state(payload: dict[str, Any]) -> bool:
         try:
             accepted = client.set(key, "1", ex=remaining, nx=True)
             return bool(accepted)
-        except Exception:
+        except Exception as exc:
+            trip_redis_cooldown(REDIS_URL, str(exc), require_write_probe=True)
             pass
     with _local_oauth_lock:
         now = time.monotonic()

@@ -7,9 +7,11 @@ import threading
 import time
 from typing import Any
 
+import anyio
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from server.redis_pool import get_redis_client, trip_redis_cooldown
 from server.settings import (
     AUTH_LOCKOUT_MINUTES,
     MAX_BODY_BYTES,
@@ -31,11 +33,7 @@ _memory_counters: dict[str, tuple[int, float]] = {}
 
 
 def _redis_client():
-    try:
-        import redis
-        return redis.from_url(REDIS_URL, socket_connect_timeout=1, socket_timeout=1)
-    except Exception:
-        return None
+    return get_redis_client(REDIS_URL, connect_timeout=1.0, socket_timeout=1.0)
 
 
 def _parse_limit(value: str) -> tuple[int, int]:
@@ -66,8 +64,8 @@ def consume_rate_limit(key: str, rule: str) -> tuple[bool, int]:
             ttl = max(1, int(redis_client.ttl(redis_key)))
             return count <= limit, ttl
         except Exception as e:
+            trip_redis_cooldown(REDIS_URL, str(e), require_write_probe=True)
             print(f"[SECURITY] Redis rate limit failed, falling back to memory: {e}")
-            pass # Fall through to memory counters
 
     now = time.monotonic()
     with _memory_lock:
@@ -100,8 +98,8 @@ def login_lock_status(email: str) -> int:
     if redis_client is not None:
         try:
             return max(0, int(redis_client.ttl(key)))
-        except Exception:
-            pass
+        except Exception as e:
+            trip_redis_cooldown(REDIS_URL, str(e), require_write_probe=True)
     value = _memory_value(key)
     return max(0, int(value[1] - time.monotonic())) if value else 0
 
@@ -117,7 +115,8 @@ def record_login_failure(email: str) -> int:
             count = int(redis_client.incr(count_key))
             if count == 1:
                 redis_client.expire(count_key, 600)
-        except Exception:
+        except Exception as e:
+            trip_redis_cooldown(REDIS_URL, str(e), require_write_probe=True)
             redis_client = None
     if redis_client is None:
         now = time.monotonic()
@@ -135,8 +134,8 @@ def record_login_failure(email: str) -> int:
     if redis_client is not None:
         try:
             redis_client.setex(lock_key, duration, "1")
-        except Exception:
-            pass
+        except Exception as e:
+            trip_redis_cooldown(REDIS_URL, str(e), require_write_probe=True)
     else:
         with _memory_lock:
             _memory_counters[lock_key] = (1, time.monotonic() + duration)
@@ -153,8 +152,8 @@ def clear_login_failures(email: str) -> None:
                 f"safemailx:login:lock:{digest}",
             )
             return
-        except Exception:
-            pass
+        except Exception as e:
+            trip_redis_cooldown(REDIS_URL, str(e), require_write_probe=True)
     with _memory_lock:
         _memory_counters.pop(f"safemailx:login:fail:{digest}", None)
         _memory_counters.pop(f"safemailx:login:lock:{digest}", None)
@@ -211,18 +210,24 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         # Local development and unit tests remain unrestricted; production is
         # enabled automatically through SAFEMAILX_PRODUCTION.
-        if not SAFEMAILX_PRODUCTION or request.url.path in {
+        path = request.url.path
+        if not SAFEMAILX_PRODUCTION or path in {
             "/api/health",
             "/api/health/llm",
             "/api/gmail/oauth/status",
             "/api/outlook/oauth/status",
             "/api/scans",
-        }:
+        } or (
+            request.method == "GET"
+            and path in {"/api/backup/oauth/status", "/api/notifications/preferences"}
+        ):
             return await call_next(request)
         client_host = request.client.host if request.client else "unknown"
-        rule = _rule_for_path(request.url.path)
-        allowed, retry_after = consume_rate_limit(
-            f"ip:{client_host}:{request.method}:{request.url.path}", rule
+        rule = _rule_for_path(path)
+        allowed, retry_after = await anyio.to_thread.run_sync(
+            consume_rate_limit,
+            f"ip:{client_host}:{request.method}:{path}",
+            rule,
         )
         if not allowed:
             return JSONResponse(

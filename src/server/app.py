@@ -478,11 +478,30 @@ def root_ping():
     return {"status": "ok", "service": "safemailx-ai"}
 
 
+from concurrent.futures import ThreadPoolExecutor
+
+_health_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="health-probe")
+
+
+def _safe_ping(fn) -> bool:
+    try:
+        return bool(fn())
+    except Exception:
+        return False
+
+
+def _probe_backend_statuses() -> tuple[str, str]:
+    redis_future = _health_executor.submit(_safe_ping, scan_queue.ping)
+    db_future = _health_executor.submit(_safe_ping, repository.ping)
+    redis_status = "online" if redis_future.result() else "offline"
+    database_status = "online" if db_future.result() else "offline"
+    return redis_status, database_status
+
+
 @app.get("/api/health", response_model=HealthResponse)
 @app.head("/api/health", include_in_schema=False)
 def health():
-    redis_status = "online" if scan_queue.ping() else "offline"
-    database_status = "online" if repository.ping() else "offline"
+    redis_status, database_status = _probe_backend_statuses()
     return build_health(redis_status=redis_status, database_status=database_status)
 
 
@@ -544,8 +563,7 @@ def readiness(_auth=Depends(require_auth)):
 @app.get("/api/dashboard", response_model=DashboardResponse)
 def dashboard(_auth=Depends(require_auth)):
     counts = repository.dashboard_counts(user_id=_user_id(_auth))
-    redis_status = "online" if scan_queue.ping() else "offline"
-    database_status = "online" if repository.ping() else "offline"
+    redis_status, database_status = _probe_backend_statuses()
     return DashboardResponse(
         **counts,
         health=HealthResponse(**build_health(redis_status=redis_status, database_status=database_status)),

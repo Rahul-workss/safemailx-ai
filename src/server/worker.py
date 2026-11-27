@@ -1,4 +1,5 @@
 import json
+import queue as stdlib_queue
 import time
 import threading
 
@@ -9,6 +10,12 @@ from server.gmail_oauth import build_gmail_service_from_blob
 from server.gmail_labels import apply_result_label, ensure_safemailx_label_ids
 from server.notifications import send_push_notifications
 from server.queue import QUEUE_NAME, _fallback_queue, is_redis_unavailable, _mark_redis_unavailable, _mark_redis_available
+from server.redis_pool import (
+    get_redis_client,
+    is_redis_in_cooldown,
+    probe_redis_writable,
+    trip_redis_cooldown,
+)
 from server.repository import ScanRepository
 from server.scan_service import ScanService
 from server.settings import REDIS_URL
@@ -437,32 +444,30 @@ def run_worker() -> None:
         # ── In-memory fallback path (when Redis quota/connection is unavailable) ──
         if is_redis_unavailable():
             try:
-                job = _fallback_queue.get(timeout=5)
+                job = _fallback_queue.get(timeout=2)
                 scan_id = job.get("scan_id")
                 print(f"[WORKER] Processing job from in-memory fallback queue (scan_id={scan_id})")
                 process_scan_job(job, service=service, repository=repository)
-            except Exception:
-                # queue.Empty on timeout — normal, just loop again
+                continue
+            except stdlib_queue.Empty:
                 pass
+            except Exception as exc:
+                print(f"[WORKER] Fallback job error: {exc}")
+                time.sleep(1)
+                continue
 
-            # Periodically retry Redis so we switch back when quota resets
-            try:
-                _probe = redis.from_url(REDIS_URL, socket_connect_timeout=3, socket_timeout=3)
-                _probe.ping()
-                _mark_redis_available()
-                print("[WORKER] Redis is back online — resuming Redis queue.")
-            except Exception:
-                pass  # Still unavailable, stay in fallback mode
+            # Only probe once cooldown expires; requires a real write check so
+            # Upstash PING=True at exhausted quota does not ping-pong.
+            if not is_redis_in_cooldown(REDIS_URL):
+                if probe_redis_writable(REDIS_URL, connect_timeout=2.0, socket_timeout=2.0):
+                    _mark_redis_available()
+                    print("[WORKER] Redis write probe succeeded — resuming Redis queue.")
             continue
 
         # ── Normal Redis path ──
-        # Recreate the Redis client each iteration so a dropped
-        # Render/cloud Redis connection never permanently stalls the worker.
-        try:
-            client = redis.from_url(REDIS_URL, socket_connect_timeout=10, socket_timeout=10)
-        except Exception as exc:
-            print(f"[WORKER] Redis connect failed: {exc}. Retrying in 5s...")
-            time.sleep(5)
+        client = get_redis_client(REDIS_URL, connect_timeout=3.0, socket_timeout=8.0)
+        if client is None:
+            _mark_redis_unavailable()
             continue
 
         try:
@@ -479,8 +484,9 @@ def run_worker() -> None:
             pass
         except redis.RedisError as exc:
             print(f"[WORKER] Redis error: {exc} — switching to in-memory fallback.")
+            trip_redis_cooldown(REDIS_URL, str(exc), require_write_probe=True)
             _mark_redis_unavailable()
-            time.sleep(2)
+            time.sleep(1)
         except Exception as exc:
             print(f"[WORKER] Job loop error: {exc}")
             time.sleep(2)
