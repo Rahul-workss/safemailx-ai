@@ -2047,51 +2047,60 @@ MYMEMORY_LANG_MAP = {
     "or": "or-IN",
 }
 
-# MyMemory free API: 5000 chars/request, no key needed
+# MyMemory free unauthenticated API: 500 chars MAX per request (no API key)
 _MYMEMORY_URL = "https://api.mymemory.translated.net/get"
-# Google Translate unofficial endpoint (no key, 15 KB limit)
+# Google Translate public endpoint: ~15 KB per request, no key needed
 _GTRANS_URL = "https://translate.googleapis.com/translate_a/single"
 
-_TRANSLATE_TIMEOUT = 12.0  # seconds per attempt
+_TRANSLATE_TIMEOUT = 15.0  # seconds per attempt
+
+# Strings that MyMemory returns instead of a translation (errors / quota notices)
+_MYMEMORY_REJECTED = ("MYMEMORY WARNING", "QUERY LENGTH LIMIT", "PLEASE SELECT")
 
 
-async def _mymemory_translate(text: str, target: str) -> str | None:
-    """Direct async call to MyMemory REST API. Returns translated text or None."""
-    import httpx, urllib.parse
-    mm_target = MYMEMORY_LANG_MAP.get(target, f"{target}-{target.upper()}")
-    params = {"q": text, "langpair": f"en-US|{mm_target}"}
+async def _gtrans_translate(text: str, target: str):
+    """
+    PRIMARY translator: Google Translate public endpoint.
+    Handles the full text in one shot (~15 KB limit). No API key required.
+    Returns translated string, or None on failure.
+    """
+    import httpx
+    params = {"client": "gtx", "sl": "en", "tl": target, "dt": "t", "q": text}
+    async with httpx.AsyncClient(timeout=_TRANSLATE_TIMEOUT) as client:
+        r = await client.get(_GTRANS_URL, params=params)
+        r.raise_for_status()
+        data = r.json()
+        # Response: [ [ ["translated","original",...], ... ], ... ]
+        parts = [chunk[0] for chunk in data[0] if chunk and chunk[0]]
+        result = "".join(parts).strip()
+        return result if result else None
+
+
+async def _mymemory_translate_chunk(text: str, target: str):
+    """
+    FALLBACK translator: MyMemory REST API (500-char free limit per request).
+    Only call this with pre-chunked text of at most 480 chars.
+    Returns translated string, or None on error/quota message.
+    """
+    import httpx
+    mm_target = MYMEMORY_LANG_MAP.get(target, "{}-{}".format(target, target.upper()))
+    params = {"q": text, "langpair": "en-US|{}".format(mm_target)}
     async with httpx.AsyncClient(timeout=_TRANSLATE_TIMEOUT) as client:
         r = await client.get(_MYMEMORY_URL, params=params)
         r.raise_for_status()
         data = r.json()
         translated = data.get("responseData", {}).get("translatedText", "")
-        if translated and not translated.upper().startswith("MYMEMORY WARNING"):
+        # Reject quota/error strings MyMemory returns in the translated field
+        if translated and not any(translated.upper().startswith(w) for w in _MYMEMORY_REJECTED):
             return translated
     return None
 
 
-async def _gtrans_translate(text: str, target: str) -> str | None:
-    """Direct async call to Google Translate public endpoint. Returns translated text or None."""
-    import httpx
-    params = {
-        "client": "gtx", "sl": "en", "tl": target,
-        "dt": "t", "q": text,
-    }
-    async with httpx.AsyncClient(timeout=_TRANSLATE_TIMEOUT) as client:
-        r = await client.get(_GTRANS_URL, params=params)
-        r.raise_for_status()
-        data = r.json()
-        # Response is [[["translated","original",None,None,None],...],...]
-        parts = []
-        for chunk in data[0]:
-            if chunk and chunk[0]:
-                parts.append(chunk[0])
-        result = "".join(parts).strip()
-        return result if result else None
-
-
-def _chunk_text(text: str, max_chars: int = 4800) -> list[str]:
-    """Split text into chunks ≤ max_chars at paragraph/sentence boundaries."""
+def _chunk_text(text: str, max_chars: int) -> list:
+    """
+    Split text into chunks of at most max_chars characters.
+    Splits at paragraph boundaries (\n\n) first, then at sentence boundaries.
+    """
     if len(text) <= max_chars:
         return [text]
     chunks, current = [], ""
@@ -2101,7 +2110,17 @@ def _chunk_text(text: str, max_chars: int = 4800) -> list[str]:
         else:
             if current:
                 chunks.append(current)
-            current = para
+            if len(para) > max_chars:
+                # Para too long: split at sentences
+                for sentence in para.replace(". ", ".\n").split("\n"):
+                    if len(current) + len(sentence) + 1 <= max_chars:
+                        current = (current + " " + sentence).strip()
+                    else:
+                        if current:
+                            chunks.append(current)
+                        current = sentence[:max_chars]
+            else:
+                current = para
     if current:
         chunks.append(current)
     return chunks
@@ -2110,10 +2129,13 @@ def _chunk_text(text: str, max_chars: int = 4800) -> list[str]:
 @app.post("/api/translate")
 async def translate_text(request: Request):
     """
-    Translates English text to a supported local language.
+    Translate English text to a supported Indian language.
     Body: {"text": "...", "target_lang": "hi"}
-    Uses direct async HTTP to MyMemory (primary) → Google Translate (fallback).
-    Never returns 500 — falls back to original text on all errors.
+
+    Priority:
+      1. Google Translate (primary) - full text, no char-limit issues
+      2. MyMemory in 480-char chunks (fallback) - if Google fails
+      3. Return original text unchanged (never 500)
     """
     _log = logging.getLogger("TRANSLATE")
     data = {}
@@ -2128,29 +2150,32 @@ async def translate_text(request: Request):
     if not text or target_lang == "en":
         return {"translated_text": text}
 
-    # Chunk long texts so each piece fits within MyMemory 5000-char limit
-    chunks = _chunk_text(text, max_chars=4800)
-    translated_chunks: list[str] = []
+    # 1. Primary: Google Translate
+    try:
+        translated = await _gtrans_translate(text, target_lang)
+        if translated:
+            _log.info("TRANSLATE Google OK: lang=%s chars=%d->%d", target_lang, len(text), len(translated))
+            return {"translated_text": translated}
+    except Exception as e:
+        _log.warning("TRANSLATE Google failed: lang=%s err=%s", target_lang, e)
 
-    for chunk in chunks:
-        translated: str | None = None
+    # 2. Fallback: MyMemory in 480-char chunks
+    try:
+        chunks = _chunk_text(text, max_chars=480)
+        translated_parts = []
+        for chunk in chunks:
+            part = await _mymemory_translate_chunk(chunk, target_lang)
+            translated_parts.append(part if part else chunk)  # keep original on chunk failure
+        result = "\n\n".join(translated_parts)
+        if result and result != text:
+            _log.info("TRANSLATE MyMemory OK: lang=%s chunks=%d", target_lang, len(chunks))
+            return {"translated_text": result}
+    except Exception as e:
+        _log.warning("TRANSLATE MyMemory fallback failed: lang=%s err=%s", target_lang, e)
 
-        # 1. Primary: MyMemory
-        try:
-            translated = await _mymemory_translate(chunk, target_lang)
-        except Exception as e:
-            _log.warning("MyMemory failed for lang=%s: %s", target_lang, e)
-
-        # 2. Fallback: Google Translate public endpoint
-        if not translated:
-            try:
-                translated = await _gtrans_translate(chunk, target_lang)
-            except Exception as e:
-                _log.warning("Google Translate fallback failed for lang=%s: %s", target_lang, e)
-
-        translated_chunks.append(translated or chunk)  # keep original chunk on failure
-
-    return {"translated_text": "\n\n".join(translated_chunks)}
+    # 3. Last resort: return original unchanged (never return 500)
+    _log.error("TRANSLATE all methods failed for lang=%s - returning original", target_lang)
+    return {"translated_text": text}
 
 
 import urllib.request
