@@ -884,7 +884,7 @@ export default function CallAnalyzerScreen({ onClose }: { onClose: () => void })
           );
 
       case 'ANALYZING':
-        return <AnalyzingView />;
+        return <AnalyzingView onCancel={() => { setScreenState('CHOOSING'); }} />;
 
       case 'VERDICT':
         return result ? (
@@ -1230,7 +1230,7 @@ function SectionHeader({ label, color, icon }: { label: string; color: string; i
 }
 
 // ─── Analyzing View ───────────────────────────────────────────────────────────
-function AnalyzingView() {
+function AnalyzingView({ onCancel }: { onCancel: () => void }) {
   const spin  = useRef(new Animated.Value(0)).current;
   const pulse = useRef(new Animated.Value(0.9)).current;
   const dot1  = useRef(new Animated.Value(0)).current;
@@ -1238,6 +1238,7 @@ function AnalyzingView() {
   const dot3  = useRef(new Animated.Value(0)).current;
   const shieldScale = useRef(new Animated.Value(0.8)).current;
   const shieldOp    = useRef(new Animated.Value(0)).current;
+  const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
     Animated.parallel([
@@ -1256,6 +1257,10 @@ function AnalyzingView() {
       Animated.delay(600),
     ]));
     dotAnim(dot1, 0).start(); dotAnim(dot2, 300).start(); dotAnim(dot3, 600).start();
+
+    // Elapsed timer
+    const timer = setInterval(() => setElapsed(s => s + 1), 1000);
+    return () => clearInterval(timer);
   }, []);
 
   const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
@@ -1299,6 +1304,26 @@ function AnalyzingView() {
           ▶ {layer}
         </Text>
       ))}
+
+      {/* Elapsed time */}
+      <Text style={{ color: 'rgba(255,255,255,0.22)', fontSize: 11, marginTop: 20, letterSpacing: 0.5 }}>
+        {elapsed < 60 ? `${elapsed}s elapsed` : `${Math.floor(elapsed / 60)}m ${elapsed % 60}s elapsed`}
+        {elapsed >= 20 ? ' · Deep analysis in progress…' : ''}
+      </Text>
+
+      {/* Cancel button — only shown after 15s so user knows they can exit */}
+      {elapsed >= 15 && (
+        <TouchableOpacity
+          onPress={onCancel}
+          style={{
+            marginTop: 24, paddingHorizontal: 24, paddingVertical: 12,
+            borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.15)',
+            backgroundColor: 'rgba(255,255,255,0.05)',
+          }}
+        >
+          <Text style={{ color: 'rgba(255,255,255,0.45)', fontSize: 13 }}>Cancel</Text>
+        </TouchableOpacity>
+      )}
     </View>
   );
 }

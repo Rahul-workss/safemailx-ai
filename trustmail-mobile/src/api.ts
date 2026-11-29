@@ -282,7 +282,7 @@ export type NotificationPreferences = {
 };
 
 export async function fetchHealth(): Promise<Health> {
-  const response = await apiFetch("/api/health", {}, 6000);
+  const response = await apiFetch("/api/health", {}, 12000);
   if (!response.ok) throw new Error("Health check failed");
   return response.json();
 }
@@ -854,21 +854,27 @@ export async function analyzeCall(params: {
 
 export async function translateText(text: string, targetLang: string): Promise<string> {
   const url = `${apiBaseUrl}/api/translate`;
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}),
-      },
-      body: JSON.stringify({ text, target_lang: targetLang }),
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000); // 20s timeout
+  return fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}),
+    },
+    body: JSON.stringify({ text, target_lang: targetLang }),
+    signal: controller.signal,
+  })
+    .then(async (response) => {
+      clearTimeout(timer);
+      if (!response.ok) throw new Error(`Translation failed (HTTP ${response.status})`);
+      const data = await response.json();
+      return data.translated_text || text;
+    })
+    .catch((err) => {
+      clearTimeout(timer);
+      throw err; // propagate so CallAnalyzerScreen can show Alert
     });
-    if (!response.ok) return text;
-    const data = await response.json();
-    return data.translated_text || text;
-  } catch (error) {
-    return text;
-  }
 }
 
 // ── Outlook / Office 365 API ──────────────────────────────────────────────────

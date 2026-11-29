@@ -413,21 +413,34 @@ function App() {
 
   async function refresh() {
     try {
-      const [h, s, g, p] = await Promise.all([
+      // Phase 2: use Promise.allSettled so fetchScans failure never poisons health
+      const [hResult, sResult, gResult, pResult] = await Promise.allSettled([
         fetchHealth(),
         fetchScans(),
-        fetchGoogleBackupStatus().catch(() => ({ connected: false, email: null, name: null, last_sync: null })),
-        fetchNotificationPreferences().catch(() => ({ critical_alerts: true, weekly_summary: true }))
+        fetchGoogleBackupStatus(),
+        fetchNotificationPreferences(),
       ]);
-      setHealth(h);
-      setScans(s);
+      // Health: only mark offline if the health call itself actually failed
+      if (hResult.status === "fulfilled") {
+        setHealth(hResult.value);
+      } else if (hResult.reason instanceof UnauthorizedError) {
+        return; // session expired — global handler fires
+      } else {
+        // Network/timeout — don't flip to offline immediately; keep previous state
+        // so a brief connectivity blip doesn't wipe the dashboard
+      }
+      if (sResult.status === "fulfilled") setScans(sResult.value);
+      const g = gResult.status === "fulfilled"
+        ? gResult.value
+        : { connected: false, email: null, name: null, last_sync: null };
       setGoogleBackupUser(g.connected ? g.email : null);
       setGoogleBackupSyncTime(g.connected ? g.last_sync : null);
+      const p = pResult.status === "fulfilled"
+        ? pResult.value
+        : { critical_alerts: true, weekly_summary: true };
       setNotificationPreferences(p);
     } catch (e) {
-      // If session expired, the global handler already fired — don't mask it
       if (e instanceof UnauthorizedError) return;
-      setHealth({ api: "offline", database: "unknown", redis: "unknown", ocr: "unknown", llm: "unknown", gmail_watcher: "unknown" });
     }
   }
 
@@ -634,7 +647,7 @@ function App() {
   useEffect(() => {
     const hasQueued = scans.some(s => s.final_label === "queued");
     if (!hasQueued) return;
-    const iv = setInterval(() => refresh(), 3000);
+    const iv = setInterval(() => refresh(), 5000); // Phase 2: 5s instead of 3s to reduce load
     return () => clearInterval(iv);
   }, [scans]);
 
@@ -812,26 +825,36 @@ function App() {
         setGmailAutoProtect(Boolean(status.auto_protect));
         const isLabelsReady = labelsReady === 'true';
         setGmailLabelsReady(isLabelsReady);
-        if (isLabelsReady) {
-          setGmailState("labels ready");
-        } else {
-          setGmailState("connected");
-        }
+        setGmailState(isLabelsReady ? "labels ready" : "connected");
       } else {
+        // Server explicitly says not connected — clear state
         setGmailLabelsReady(false);
         setGmailAutoProtect(false);
         setGmailState("not connected");
       }
+    } catch (e) {
+      // Phase 2: on NetworkError/timeout keep previous connected state so the
+      // Setup button doesn't vanish due to a brief connectivity blip.
+      // Only clear on UnauthorizedError (actual session expiry).
+      if (e instanceof UnauthorizedError) {
+        setGmailConnected(false);
+        setGmailLabelsReady(false);
+        setGmailState("sign in required");
+      }
+      // Otherwise: silently ignore — previous state is preserved
     }
-    catch { setGmailConnected(false); setGmailLabelsReady(false); setGmailState("sign in required"); }
   }
 
   async function refreshOutlookStatus() {
     try {
       const status = await fetchOutlookStatus();
       setOutlook(status);
-    } catch {
-      // Backend may not have Outlook enabled yet — keep null
+    } catch (e) {
+      // Phase 2: on network/timeout keep previous Outlook state so "Setup" button
+      // doesn't disappear. Only clear on UnauthorizedError.
+      if (e instanceof UnauthorizedError) {
+        setOutlook(null);
+      }
     }
   }
 
