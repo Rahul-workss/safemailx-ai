@@ -772,11 +772,36 @@ export type LivePolicyCheck = {
   error: string | null;
 };
 
+export type CallReportFinding = {
+  id: string;
+  title: string;
+  observation: string;
+  policy_basis: string;
+  risk_mechanism: string;
+  assessment: string;
+  severity: string;
+  sources: { label: string; url: string }[];
+};
+
+export type CallReport = {
+  headline: string;
+  summary: string;
+  findings: CallReportFinding[];
+  impact: string;
+  actions: string[];
+  if_already_shared: string[];
+  caller_check: string | null;
+  confidence: { value: number; basis: string };
+  generated_by: 'rules' | 'rules+llm';
+};
+
 export type CallAnalysisResult = {
   final_score: number;
   risk_band: 'SAFE' | 'SUSPICIOUS' | 'HIGH RISK' | 'CRITICAL';  // 4-band
   score_display: number;
   org_claimed: string;
+  org_resolved: string;
+  org_resolution_source: 'claimed' | 'transcript' | 'none';
   purpose_detected: string;
   why_flagged: string[];
   recommended_action: string;
@@ -795,12 +820,14 @@ export type CallAnalysisResult = {
   tactics_detected: string[];
   // Live policy fact-check
   live_policy_check: LivePolicyCheck | null;
-  // New personalisation & accuracy fields
+  // Personalisation & accuracy fields
   confidence_score: number;
   deterministic_explanation: string;
   means_for_you: string;
   next_tactics: string[];
   how_to_verify: string[];
+  // Structured report (new UI)
+  report: CallReport | null;
 };
 
 export async function analyzeCall(params: {

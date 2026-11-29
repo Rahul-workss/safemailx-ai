@@ -301,6 +301,11 @@ class CallAnalysisResponse(BaseModel):
     means_for_you: str = ""                    # Personalised danger explanation
     next_tactics: list[str] = []               # What the scammer will likely do next
     how_to_verify: list[str] = []              # Safe verification steps
+    # ── Org resolution fields ──────────────────────────────────────────────────
+    org_resolved: str = ""                     # Canonical display name resolved from transcript
+    org_resolution_source: str = "none"        # "claimed" | "transcript" | "none"
+    # ── Structured report (§3.5) ───────────────────────────────────────────────
+    report: dict | None = None                 # Full structured report for new mobile UI
 
 
 # ── QR Scan (Quishing Detection) ──────────────────────────────────────────────

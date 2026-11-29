@@ -16,6 +16,9 @@ from engines.layers import (
     knowledge_profiler,
     conversation_dynamics,
 )
+from engines.org_resolver import resolve_org
+from engines.explanation_builder import build_report, has_banned_content, sanitise_text
+from engines.layers.policy_verification import normalize_actions
 
 # Stage 3: Qwen3 thinking-mode arbiter
 try:
@@ -107,31 +110,34 @@ def _get_recommended_action(risk_band: str, org_callback: str = "") -> str:
 
 
 def _build_deterministic_explanation(org, actions, warnings, top_layer_result, band) -> str:
-    """Always-present explanation. Works without any LLM."""
-    org_display = org or "an unknown caller"
+    """Always-present explanation. Works without any LLM. Neutral, professional tone."""
+    org_display = org if org else "an unidentified caller"
     action_str  = " and ".join(actions[:2]) if actions else "sensitive information"
 
-    personal = f"You received a call from someone claiming to be {org_display}."
+    personal = f"You described a call from {org_display}."
     if actions:
-        personal += f" They asked you to provide your {action_str}."
+        personal += f" The caller requested: {action_str}."
     if warnings:
-        personal += f" They also said: \"{warnings[0]}\"."
+        personal += f" They also stated: \"{warnings[0]}\"."
 
     consequence = {
         "CRITICAL":   (
-            "This is almost certainly a scam. Sharing what they asked for could result in "
-            "immediate financial loss or identity theft. Hang up now."
+            "This call shows strong indicators of fraud. "
+            "Do not share any information the caller requested. "
+            "End the call and report to cybercrime.gov.in or call 1930."
         ),
         "HIGH RISK":  (
-            "This call has strong scam indicators. Do not share any financial details, "
-            "OTPs, or personal credentials. Verify directly by calling the official number."
+            "This call has significant fraud indicators. "
+            "Do not share financial details, OTPs or personal credentials. "
+            "Verify the request by calling the organisation's official number independently."
         ),
         "SUSPICIOUS": (
-            "This call has some warning signs. Proceed with caution — legitimate organisations "
-            "never pressure you on a call or ask you to act urgently."
+            "This call has some warning signs. "
+            "Legitimate organisations do not pressure callers or demand urgent action. "
+            "Verify before taking any action."
         ),
         "SAFE":       (
-            "This call appears relatively low-risk based on what you described. "
+            "Based on what you described, this call appears lower risk. "
             "Stay alert — never share OTPs or passwords regardless of who is calling."
         ),
     }.get(band, "")
@@ -157,62 +163,66 @@ def _build_contextual_advice(org, actions, warnings, transcript="") -> dict:
 
     if is_bank and asked_otp:
         means = (
-            f"Your bank already knows your secret OTP code because they are the ones who sent it to you. "
-            f"If someone calls and asks you to tell them the OTP, they are a thief trying to steal your money. "
-            f"Never tell anyone your OTP."
+            f"Your bank generates OTPs for specific transactions — it already has the OTP it sent you. "
+            f"A caller asking you to read back an OTP is not acting in accordance with the bank's policy, "
+            f"which states it does not ask for OTPs over phone calls. "
+            f"This request matches a known fraud pattern. Never share an OTP with anyone."
         )
         tactics = [
-            "They have already initiated a transaction on your account and are waiting for your OTP to authorise it.",
-            "If you hang up, they may call back as the 'fraud department' offering to reverse the transaction.",
-            "They may ask you to install a 'security app' to 'protect' your account — giving them remote access.",
+            "The caller may have already initiated a transaction on your account and is waiting for your OTP to approve it.",
+            "If you end the call, they may call back claiming to be the 'fraud department' offering to reverse a transaction.",
+            "They may ask you to install a 'security app' — which could give them remote access to your device.",
         ]
     elif is_govt:
         means = (
-            f"Real police or government offices like {org or 'this one'} will never call you on the phone to scare you or ask for money. "
-            f"If someone calls and says you are in trouble or need to pay a fine, they are lying. They just want to scare you into giving them money."
+            f"Real government agencies and police do not contact citizens by phone to threaten arrest "
+            f"or demand immediate payment. Any caller claiming to be from {org or 'a government agency'} "
+            f"and asking for money or personal details over the phone is not following legitimate procedure."
         )
         tactics = [
-            "They will escalate to threats of arrest, account freeze, or legal cases to create panic.",
-            "They may loop in a fake 'senior officer' or play audio of court proceedings to increase pressure.",
-            "They will demand you transfer money to a 'safe account' they control to avoid the fabricated consequence.",
+            "The caller may escalate to threats of arrest, account freeze, or legal cases to create pressure.",
+            "They may loop in a person claiming to be a 'senior officer' or play audio of court proceedings.",
+            "They will typically ask you to transfer money to a 'safe account' to avoid a fabricated consequence.",
         ]
     elif asked_money:
         means = (
-            f"A real company will never ask you to send money to a 'safe account' over a phone call. "
-            f"If you send the money, it goes straight to the thief and you cannot get it back."
+            f"No legitimate company or authority will ask you to send money to an external account over a phone call. "
+            f"'Safe account' transfers are a hallmark of impersonation and advance-fee fraud."
         )
         tactics = [
-            "They will give you a bank account number to transfer to, claiming it is a 'safe' or 'secure' RBI account.",
-            "They may stay on the line the entire time to prevent you from calling anyone for advice.",
-            "After you transfer, they will become unreachable and the account will be emptied immediately.",
+            "They will provide a bank account number, claiming it is a 'safe' or 'secure' account.",
+            "They may stay on the line to prevent you from consulting anyone for advice.",
+            "After transfer, they typically become unreachable and the account is emptied immediately.",
         ]
     elif asked_app:
         means = (
-            f"If you install the app they are asking you to, the caller will be able to see everything on your phone screen. "
-            f"They will watch you open your bank app and steal your passwords."
+            f"Installing an app at the caller's request may give them remote access to your device. "
+            f"They may then be able to view your screen, open your banking app, and initiate transactions without your knowledge."
         )
         tactics = [
             "They will guide you to open your banking app while watching your screen in real time.",
-            "They may silently initiate a transfer while keeping you distracted with conversation.",
-            "They may lock your device remotely and demand payment to unlock it.",
+            "They may silently initiate a transfer while keeping you occupied on the call.",
+            "They may lock your device and demand payment to unlock it.",
         ]
     elif asked_card:
         means = (
-            f"Your bank already has your card details. If a caller asks for your card number or CVV, "
-            f"they are trying to use your card to buy things online. Do not tell them."
+            f"Your bank already has your card details on file. "
+            f"A caller asking for your card number or CVV is attempting to use your card for online transactions. "
+            f"Do not share these details."
         )
         tactics = [
-            "They will use your card details immediately to make online purchases or transfer funds.",
-            "They may call back as a 'fraud alert' to extract the OTP sent to verify the transaction.",
+            "They will use your card details immediately to make online purchases or fund transfers.",
+            "They may call back as a 'fraud alert', asking for the OTP sent to verify those transactions.",
         ]
     else:
         means = (
-            f"Real companies will not force you to stay on the phone. "
-            f"It is always safer to hang up. You can call the real company back using the number on their official website."
+            f"Legitimate organisations do not compel you to remain on a call or take immediate action. "
+            f"It is always safer to end the call and independently verify the request "
+            f"by calling the organisation's official number."
         )
         tactics = [
             "They may call repeatedly to wear down your resistance if you do not comply immediately.",
-            "They may use personal information from social media to sound legitimate and build trust.",
+            "They may use personal information from social media to appear legitimate and build trust.",
         ]
 
     how_to_verify = [
@@ -260,18 +270,35 @@ def analyze(input_data: dict) -> dict:
     logger.info("[SCAM_INTEL] Analyzing. mode=%s org='%s' transcript_len=%d",
                 input_mode, org_claimed, len(transcript))
 
+    # ── Resolve organisation from org_claimed OR transcript ───────────────────
+    org_resolved = resolve_org(org_claimed, transcript)
+    resolved_display = org_resolved.get("display_name", "")
+    resolved_type    = org_resolved.get("org_type", "")
+    resolved_source  = org_resolved.get("source", "none")
+
+    # Use resolved org for layers and live policy agent (root-cause fix #1)
+    effective_org = resolved_display or org_claimed
+
+    # Inject resolved org into claims so layers use it
+    claims_for_layers = dict(claims)
+    if resolved_display and not claims_for_layers.get("org_claimed"):
+        claims_for_layers["org_claimed"] = resolved_display
+
+    logger.info("[SCAM_INTEL] Org resolved: '%s' (type=%s source=%s)",
+                resolved_display, resolved_type, resolved_source)
+
     # ── Select dynamic weights based on input mode ────────────────────────────
     weights = VOICE_WEIGHTS if input_mode in ("voice", "transcript") else STRUCTURED_WEIGHTS
 
     # ── Run all 7 layers ──────────────────────────────────────────────────────
     layer_results = {
-        "policy_verification":   policy_verification.analyze(transcript, claims),
-        "information_asymmetry": information_asymmetry.analyze(transcript, claims),
-        "isolation_signal":      isolation_detector.analyze(transcript, claims),
-        "manipulation_sequence": manipulation_sequence.analyze(transcript, claims),
-        "script_library":        script_library.analyze(transcript, claims),
-        "knowledge_profiler":    knowledge_profiler.analyze(transcript, claims),
-        "conversation_dynamics": conversation_dynamics.analyze(transcript, claims),
+        "policy_verification":   policy_verification.analyze(transcript, claims_for_layers),
+        "information_asymmetry": information_asymmetry.analyze(transcript, claims_for_layers),
+        "isolation_signal":      isolation_detector.analyze(transcript, claims_for_layers),
+        "manipulation_sequence": manipulation_sequence.analyze(transcript, claims_for_layers),
+        "script_library":        script_library.analyze(transcript, claims_for_layers),
+        "knowledge_profiler":    knowledge_profiler.analyze(transcript, claims_for_layers),
+        "conversation_dynamics": conversation_dynamics.analyze(transcript, claims_for_layers),
     }
 
     # ── Hard floors ───────────────────────────────────────────────────────────
@@ -343,10 +370,11 @@ def analyze(input_data: dict) -> dict:
         )
 
     def _run_live_policy():
-        if not _LIVE_POLICY_AVAILABLE or not org_claimed:
+        # Use effective_org (resolved from transcript if org_claimed was empty)
+        if not _LIVE_POLICY_AVAILABLE or not effective_org:
             return None
         return live_policy_agent.check(
-            org_claimed=org_claimed,
+            org_claimed=effective_org,
             actions_requested=actions_requested,
             timeout=50,
         )
@@ -367,10 +395,20 @@ def analyze(input_data: dict) -> dict:
     if qwen_result:
         final_score   = qwen_result["threat_probability"]  # already ±0.20 guarded
         risk_band     = qwen_result["final_verdict"]
-        qwen_plain    = qwen_result["plain_english"]
+        raw_qwen_plain = qwen_result["plain_english"]
+        # Validate LLM output — fall back to empty if banned content found
+        if has_banned_content(raw_qwen_plain):
+            logger.warning("[SCAM_INTEL] Qwen3 plain_english contains banned content — using deterministic fallback")
+            qwen_plain = ""
+        else:
+            qwen_plain = sanitise_text(raw_qwen_plain)
         tactics       = qwen_result["tactics_detected"]
         qwen_conf     = qwen_result["confidence"]           # shown directly to user
-        qwen_means    = qwen_result.get("means_for_you", "")
+        raw_qwen_means = qwen_result.get("means_for_you", "")
+        if has_banned_content(raw_qwen_means):
+            qwen_means = ""
+        else:
+            qwen_means = sanitise_text(raw_qwen_means)
         qwen_next     = qwen_result.get("next_tactics", [])
         qwen_avail    = True
         logger.info("[SCAM_INTEL] Qwen3 override: %s (prob=%.3f conf=%.2f)", risk_band, final_score, qwen_conf)
@@ -408,20 +446,20 @@ def analyze(input_data: dict) -> dict:
     # ── Deterministic explanation (always present) ────────────────────────────
     top_layer_result = sorted_layers[0][1] if sorted_layers else None
     deterministic_explanation = _build_deterministic_explanation(
-        org_claimed, actions_requested, warning_phrases, top_layer_result, risk_band
+        effective_org, actions_requested, warning_phrases, top_layer_result, risk_band
     )
 
     # ── Contextual advice sections ────────────────────────────────────────────
     # If Qwen3 is live and returned personalised content, use it.
     # Otherwise fall back to deterministic templates.
-    advice = _build_contextual_advice(org_claimed, actions_requested, warning_phrases, transcript=transcript)
+    advice = _build_contextual_advice(effective_org, actions_requested, warning_phrases, transcript=transcript)
     means_for_you = qwen_means  if qwen_means  else advice["means_for_you"]
     next_tactics  = qwen_next   if qwen_next   else advice["next_tactics"]
     how_to_verify = advice["how_to_verify"]   # always templated
 
     # ── Full explanation ──────────────────────────────────────────────────────
-    org_display = org_claimed or "Unknown Organization"
-    explanation_parts = [f"Caller claimed to be from: {org_display}."]
+    org_display = effective_org or "an unidentified caller"
+    explanation_parts = [f"Caller identified as: {org_display}."]
     if qwen_plain:
         explanation_parts.append(qwen_plain)
     elif why_flagged:
@@ -432,12 +470,35 @@ def analyze(input_data: dict) -> dict:
 
     recommended_action = _get_recommended_action(risk_band, official_callback)
 
+    # ── Build structured report (§3.5) ───────────────────────────────────────
+    canonical_actions = normalize_actions(actions_requested, transcript)
+    report = build_report(
+        org_resolved      = org_resolved,
+        canonical_actions = canonical_actions,
+        layer_results     = layer_results,
+        risk_band         = risk_band,
+        final_score       = final_score,
+        confidence_score  = confidence_score,
+        qwen_available    = qwen_avail,
+    )
+
+    # Back-populate legacy fields from report (improves old clients too)
+    if report.get("actions") and not qwen_plain:
+        how_to_verify = report["actions"] + report.get("if_already_shared", [])
+
     result = {
         "final_score":              final_score,
         "risk_band":                risk_band,
         "score_display":            score_display,
         "org_claimed":              org_claimed,
+        "org_resolved":             resolved_display,
+        "org_resolution_source":    resolved_source,
         "purpose_detected":         ", ".join(actions_requested) if actions_requested else "Unknown",
+        # Top-level finding: highest-scoring layer's finding string
+        "finding": max(
+            layer_results.items(),
+            key=lambda kv: kv[1].get("score", 0.0)
+        )[1].get("finding", "no_findings") if layer_results else "no_findings",
         "layer_results": {
             name: {
                 "score":         round(res["score"], 3),
@@ -460,7 +521,7 @@ def analyze(input_data: dict) -> dict:
         "qwen_confidence":          qwen_conf,
         "tactics_detected":         tactics,
         "plain_english":            qwen_plain,
-        # New personalisation fields
+        # Personalisation fields
         "confidence_score":         confidence_score,
         "deterministic_explanation": deterministic_explanation,
         "means_for_you":            means_for_you,
@@ -468,6 +529,8 @@ def analyze(input_data: dict) -> dict:
         "how_to_verify":            how_to_verify,
         # Live policy fact-check
         "live_policy_check":        live_policy_result,
+        # Structured report (§3.5)
+        "report":                   report,
     }
 
     logger.info(

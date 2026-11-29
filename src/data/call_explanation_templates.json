@@ -1,0 +1,179 @@
+{
+  "otp": {
+    "bank": {
+      "headline":       "High risk: likely OTP fraud ({org} impersonation)",
+      "observation":    "A caller identifying as {org} asked you to share an OTP.",
+      "policy_basis":   "{org} states that it and its representatives do not ask customers for OTP, PIN, CVV or passwords over phone, SMS or email, and that no bank will ask for an OTP for service requests such as deferring an EMI. KYC updates are completed at a branch or in the bank's official app.",
+      "risk_mechanism": "An OTP authorises a login or payment on your account. Anyone who holds it can complete that action as you.",
+      "assessment":     "The request is inconsistent with {org}'s published policy and matches a known vishing pattern.",
+      "impact":         "If the OTP is shared, a payment or credential reset can be approved within minutes and may be difficult to reverse.",
+      "actions": [
+        "End the call and do not share any code.",
+        "Do not call back the number provided by the caller.",
+        "Contact the bank using the number on your card or its official app.",
+        "Report at cybercrime.gov.in or call 1930."
+      ],
+      "if_already_shared": [
+        "Call the bank immediately to block the card and account.",
+        "Report the incident within the same hour — early reporting improves recovery chances."
+      ]
+    },
+    "default": {
+      "headline":       "High risk: OTP requested by unverified caller",
+      "observation":    "A caller identifying as {org} asked you to share an OTP.",
+      "policy_basis":   "No bank or legitimate organisation asks for an OTP over a phone call. OTPs authorise transactions; sharing one gives the caller the ability to complete a payment as you.",
+      "risk_mechanism": "An OTP authorises a login or payment. The caller may already have initiated a transaction and is waiting for your OTP to approve it.",
+      "assessment":     "This request matches a known OTP-harvesting fraud pattern.",
+      "impact":         "Sharing an OTP can result in an immediate, potentially irreversible financial loss.",
+      "actions": [
+        "Do not share the OTP.",
+        "End the call.",
+        "Contact {org} directly using the official number from their website or card.",
+        "Report at cybercrime.gov.in or call 1930."
+      ],
+      "if_already_shared": [
+        "Contact your bank immediately to freeze transactions.",
+        "Report to cybercrime.gov.in or call 1930."
+      ]
+    }
+  },
+  "pin": {
+    "bank": {
+      "headline":       "High risk: PIN or password requested ({org} impersonation)",
+      "observation":    "A caller identifying as {org} asked for your PIN, MPIN or net banking password.",
+      "policy_basis":   "{org} does not ask customers for their PIN, MPIN or internet banking password over any channel — phone, SMS or email.",
+      "risk_mechanism": "Your PIN or password provides direct access to your account. Sharing it allows the caller to log in or perform transactions independently.",
+      "assessment":     "The request is inconsistent with {org}'s published policy.",
+      "impact":         "Account access with your PIN gives the caller full control over your funds.",
+      "actions": [
+        "Do not share your PIN or password with anyone.",
+        "End the call.",
+        "Change your net banking password if you feel compromised.",
+        "Contact {org} at their official helpline."
+      ],
+      "if_already_shared": [
+        "Change your PIN and password immediately using the bank's official app or website.",
+        "Contact the bank to flag unauthorised access."
+      ]
+    }
+  },
+  "cvv": {
+    "bank": {
+      "headline":       "High risk: CVV requested ({org} impersonation)",
+      "observation":    "A caller identifying as {org} asked for your card's CVV or CVC.",
+      "policy_basis":   "{org} does not ask customers for their CVV or card security code over any channel.",
+      "risk_mechanism": "CVV is used to authorise online transactions. Sharing it allows the caller to make purchases or transfers using your card without it being physically present.",
+      "assessment":     "No bank requests a CVV over a phone call — this matches a known card-fraud pattern.",
+      "impact":         "Card details shared over a call can be used for immediate unauthorised transactions.",
+      "actions": [
+        "Do not share your CVV.",
+        "End the call.",
+        "Monitor your card transactions and block the card if concerned.",
+        "Contact {org} at their official helpline."
+      ],
+      "if_already_shared": [
+        "Call the bank immediately to block the card.",
+        "Dispute any unauthorised transactions within 24 hours."
+      ]
+    }
+  },
+  "money_transfer": {
+    "default": {
+      "headline":       "High risk: money transfer to unverified account",
+      "observation":    "A caller asked you to transfer money to a 'safe account' or an external account.",
+      "policy_basis":   "No bank, government agency or legitimate organisation instructs customers to transfer money to an external account over a phone call. 'Safe account' transfers are a hallmark of advance-fee and impersonation fraud.",
+      "risk_mechanism": "Transferred funds reach the fraudster's account almost instantly. Once withdrawn, recovery is rare.",
+      "assessment":     "This request matches a known safe-account fraud pattern.",
+      "impact":         "Financial loss from such transfers is typically irreversible once the funds are withdrawn.",
+      "actions": [
+        "Do not transfer any money.",
+        "End the call.",
+        "Verify the request independently by calling the organisation's official number.",
+        "Report at cybercrime.gov.in or call 1930."
+      ],
+      "if_already_shared": [
+        "Contact your bank immediately to attempt a recall.",
+        "File a complaint at cybercrime.gov.in within the same hour."
+      ]
+    }
+  },
+  "remote_app": {
+    "default": {
+      "headline":       "High risk: remote access app installation requested",
+      "observation":    "A caller asked you to install an app such as AnyDesk or TeamViewer.",
+      "policy_basis":   "No bank or legitimate organisation asks customers to install remote-access software. Such apps give the installer full visibility and control of your device.",
+      "risk_mechanism": "A remote-access app allows the caller to view your screen, open your banking app and initiate transfers while keeping you occupied on the call.",
+      "assessment":     "This request matches a remote-access fraud pattern.",
+      "impact":         "Installing the app gives the caller real-time access to your accounts and credentials.",
+      "actions": [
+        "Do not install the app.",
+        "End the call.",
+        "If the app was already installed, uninstall it immediately and change your banking passwords.",
+        "Report at cybercrime.gov.in or call 1930."
+      ],
+      "if_already_shared": [
+        "Uninstall the remote-access app immediately.",
+        "Change all banking passwords and PINs.",
+        "Contact your bank to flag potential unauthorised access."
+      ]
+    }
+  },
+  "kyc_update": {
+    "bank": {
+      "headline":       "High risk: KYC update requested over phone ({org} impersonation)",
+      "observation":    "A caller identifying as {org} asked you to complete a KYC update over the phone.",
+      "policy_basis":   "{org} completes KYC updates only at a branch or through its official app. KYC is never conducted over a phone call.",
+      "risk_mechanism": "Using 'KYC update' as a pretext, callers typically request OTPs or personal details needed to access or take over your account.",
+      "assessment":     "The request is inconsistent with {org}'s published KYC policy.",
+      "impact":         "Sharing credentials under a KYC pretext can lead to account takeover.",
+      "actions": [
+        "End the call.",
+        "Visit the nearest branch or use the bank's official app for genuine KYC needs.",
+        "Contact {org} at their official helpline to verify."
+      ],
+      "if_already_shared": [
+        "Contact the bank immediately to flag the interaction.",
+        "Change your net banking password."
+      ]
+    }
+  },
+  "authority_arrest": {
+    "law_enforcement": {
+      "headline":       "High risk: 'digital arrest' — a known fraud tactic",
+      "observation":    "A caller claiming to be from a law enforcement agency threatened arrest or legal action.",
+      "policy_basis":   "Law enforcement agencies in India do not arrest or detain citizens via phone or video call. 'Digital arrest' is not a legally recognised procedure under Indian law.",
+      "risk_mechanism": "The threat of arrest creates panic, making targets more likely to pay money or share details without verifying the caller's identity.",
+      "assessment":     "This call matches the well-documented 'digital arrest' fraud pattern documented by Indian cybercrime authorities.",
+      "impact":         "Victims of this fraud have transferred large sums of money or disclosed sensitive information under duress.",
+      "actions": [
+        "End the call immediately.",
+        "Do not pay any money or share any personal details.",
+        "If genuinely concerned, verify by visiting the local police station in person.",
+        "Report at cybercrime.gov.in or call 1930."
+      ],
+      "if_already_shared": [
+        "Report to cybercrime.gov.in or call 1930 immediately.",
+        "Contact your bank to freeze accounts if financial details were shared."
+      ]
+    }
+  },
+  "unknown_org": {
+    "default": {
+      "headline":       "Suspicious: unidentified caller requesting sensitive information",
+      "observation":    "An unidentified caller asked for sensitive information.",
+      "policy_basis":   "No legitimate organisation asks for credentials, OTPs or money transfers from unverified callers over the phone.",
+      "risk_mechanism": "Callers who do not identify their organisation or verify their identity are more likely to be fraudulent.",
+      "assessment":     "The caller's refusal or failure to identify themselves is itself a warning sign.",
+      "impact":         "Sharing sensitive details with an unverified caller carries significant financial and privacy risk.",
+      "actions": [
+        "Do not share any personal or financial details.",
+        "Ask the caller to send a written communication through official channels.",
+        "Verify independently before taking any action."
+      ],
+      "if_already_shared": [
+        "Contact your bank or the relevant organisation using their official number.",
+        "Report at cybercrime.gov.in or call 1930 if financial loss occurred."
+      ]
+    }
+  }
+}

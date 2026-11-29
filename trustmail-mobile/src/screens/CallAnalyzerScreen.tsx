@@ -1338,7 +1338,7 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
   // Minimal UI & Translation state
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [showLangSheet, setShowLangSheet] = useState(false);
-  const [translatedMeans, setTranslatedMeans] = useState<string | null>(null);
+  const [translatedReportText, setTranslatedReportText] = useState<string | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
 
   const SUPPORTED_LANGS = [
@@ -1356,18 +1356,34 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
     { code: 'or', name: 'Odia' }
   ];
 
+  // Build full report text for translation (all sections combined)
+  const buildFullReportText = (): string => {
+    const r = result.report;
+    if (!r) return result.means_for_you || '';
+    const parts: string[] = [];
+    if (r.summary) parts.push(r.summary);
+    r.findings?.forEach(f => {
+      if (f.policy_basis) parts.push(f.policy_basis);
+      if (f.risk_mechanism) parts.push(f.risk_mechanism);
+      if (f.assessment) parts.push(f.assessment);
+    });
+    if (r.impact) parts.push(r.impact);
+    r.actions?.forEach((a, i) => parts.push(`${i + 1}. ${a}`));
+    return parts.join('\n\n');
+  };
+
   const handleTranslate = async (langCode: string) => {
     setShowLangSheet(false);
     if (langCode === 'en') {
-      setTranslatedMeans(null); // revert to original
+      setTranslatedReportText(null);
       return;
     }
-    if (!result.means_for_you) return;
-    
+    const textToTranslate = buildFullReportText();
+    if (!textToTranslate) return;
     setIsTranslating(true);
     try {
-      const translated = await translateText(result.means_for_you, langCode);
-      setTranslatedMeans(translated);
+      const translated = await translateText(textToTranslate, langCode);
+      setTranslatedReportText(translated);
     } catch (e) {
       console.error(e);
       Alert.alert('Translation failed', 'Could not translate text.');
@@ -1392,6 +1408,8 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
     Animated.timing(scoreAnim, { toValue: result.score_display, duration: 1200, useNativeDriver: false }).start();
     return () => scoreAnim.removeAllListeners();
   }, []);
+
+  const report = result.report;
 
   return (
     <Animated.View style={{ flex: 1, opacity: fadeIn, transform: [{ translateY: slideUp }] }}>
@@ -1424,24 +1442,146 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
           </View>
         </View>
 
+        {/* ── NEW REPORT LAYOUT (when report is present) ───────────────────── */}
+        {report ? (
+          <View>
+            {/* Headline + confidence badge */}
+            <GlassCard accentColor={color} style={{ marginBottom: 16 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+                <Ionicons name="shield-half" size={15} color={color} style={{ marginRight: 8 }} />
+                <Text style={{ color, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>
+                  {report.confidence.basis === 'rules+llm' ? 'AI-ENHANCED VERDICT' : 'RULE-BASED VERDICT'}
+                </Text>
+              </View>
+              <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700', lineHeight: 22, marginBottom: 6 }}>
+                {translatedReportText ? translatedReportText.split('\n\n')[0] : report.headline}
+              </Text>
+              <Text style={{ color: 'rgba(255,255,255,0.75)', fontSize: 13, lineHeight: 20 }}>
+                {translatedReportText ? '' : report.summary}
+              </Text>
+              {/* Translate button */}
+              <TouchableOpacity
+                onPress={() => setShowLangSheet(true)}
+                style={{ flexDirection: 'row', alignItems: 'center', marginTop: 10, gap: 6 }}
+              >
+                {isTranslating
+                  ? <ActivityIndicator size="small" color="rgba(255,255,255,0.4)" />
+                  : <Ionicons name="language" size={14} color="rgba(255,255,255,0.4)" />}
+                <Text style={{ color: 'rgba(255,255,255,0.4)', fontSize: 11 }}>
+                  {isTranslating ? 'Translating…' : 'Translate report'}
+                </Text>
+              </TouchableOpacity>
+            </GlassCard>
 
-        {/* Analysis Summary — always shown (Qwen3-enhanced when live, deterministic fallback otherwise) */}
-        {(result.plain_english || result.deterministic_explanation) ? (
-          <GlassCard accentColor={C.violet} style={{ marginBottom: 16 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
-              <Ionicons name="hardware-chip" size={15} color={C.violet} style={{ marginRight: 8 }} />
-              <Text style={{ color: C.violet, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Analysis Summary</Text>
-              {result.qwen_available && (
-                <View style={{ marginLeft: 8, backgroundColor: 'rgba(140,82,255,0.15)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
-                  <Text style={{ color: C.violet, fontSize: 9, fontWeight: '700' }}>AI ENHANCED</Text>
+            {/* Findings — policy basis + risk mechanism */}
+            {report.findings?.map((finding, fi) => (
+              <GlassCard key={fi} accentColor={C.violet} style={{ marginBottom: 16 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+                  <Ionicons name="document-text" size={15} color={C.violet} style={{ marginRight: 8 }} />
+                  <Text style={{ color: C.violet, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>
+                    Why This Is Flagged
+                  </Text>
                 </View>
-              )}
-            </View>
-            <Text style={{ color: 'rgba(255,255,255,0.88)', fontSize: 13, lineHeight: 21 }}>
-              {result.plain_english || result.deterministic_explanation}
-            </Text>
+                {translatedReportText ? (
+                  <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>
+                    {translatedReportText}
+                  </Text>
+                ) : (
+                  <>
+                    {finding.policy_basis ? (
+                      <View style={{ marginBottom: 10 }}>
+                        <Text style={{ color: 'rgba(255,255,255,0.5)', fontSize: 10, fontWeight: '600', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 4 }}>Policy basis</Text>
+                        <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>{finding.policy_basis}</Text>
+                      </View>
+                    ) : null}
+                    {finding.risk_mechanism ? (
+                      <View style={{ marginBottom: 10 }}>
+                        <Text style={{ color: 'rgba(255,255,255,0.5)', fontSize: 10, fontWeight: '600', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 4 }}>Why it matters</Text>
+                        <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>{finding.risk_mechanism}</Text>
+                      </View>
+                    ) : null}
+                    {finding.assessment ? (
+                      <Text style={{ color: color, fontSize: 13, fontWeight: '600', fontStyle: 'italic' }}>{finding.assessment}</Text>
+                    ) : null}
+                    {/* Tappable source links — only from policy data */}
+                    {finding.sources?.length > 0 && (
+                      <View style={{ marginTop: 8 }}>
+                        {finding.sources.map((src, si) => (
+                          <TouchableOpacity key={si} onPress={() => Linking.openURL(src.url)} style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
+                            <Ionicons name="link-outline" size={12} color={C.cyan} style={{ marginRight: 4 }} />
+                            <Text style={{ color: C.cyan, fontSize: 11, textDecorationLine: 'underline', flex: 1 }} numberOfLines={1}>{src.label}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    )}
+                  </>
+                )}
+              </GlassCard>
+            ))}
+
+            {/* Potential impact */}
+            {report.impact ? (
+              <GlassCard accentColor={C.gold} style={{ marginBottom: 16 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+                  <Ionicons name="warning" size={15} color={C.gold} style={{ marginRight: 8 }} />
+                  <Text style={{ color: C.gold, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Potential Impact</Text>
+                </View>
+                <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>{report.impact}</Text>
+              </GlassCard>
+            ) : null}
+
+            {/* What to do now */}
+            {report.actions?.length > 0 && (
+              <GlassCard accentColor={C.green} style={{ marginBottom: 16 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                  <Ionicons name="shield-checkmark" size={15} color={C.green} style={{ marginRight: 8 }} />
+                  <Text style={{ color: C.green, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>What To Do Now</Text>
+                </View>
+                {report.actions.map((step, i) => (
+                  <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
+                    <Text style={{ color: C.green, marginRight: 8, fontWeight: '700', fontSize: 14, minWidth: 18 }}>{i + 1}.</Text>
+                    <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{step}</Text>
+                  </View>
+                ))}
+              </GlassCard>
+            )}
+
+            {/* If already shared */}
+            {report.if_already_shared?.length > 0 && (
+              <GlassCard accentColor={C.rose} style={{ marginBottom: 16 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                  <Ionicons name="alert-circle" size={15} color={C.rose} style={{ marginRight: 8 }} />
+                  <Text style={{ color: C.rose, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>If You Already Shared Details</Text>
+                </View>
+                {report.if_already_shared.map((step, i) => (
+                  <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
+                    <Text style={{ color: C.rose, marginRight: 8, fontWeight: '700', fontSize: 14, minWidth: 18 }}>!</Text>
+                    <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{step}</Text>
+                  </View>
+                ))}
+              </GlassCard>
+            )}
+
+            {/* Verify the caller (data-driven number only) */}
+            {report.caller_check ? (
+              <GlassCard accentColor={C.cyan} style={{ marginBottom: 16 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+                  <Ionicons name="call" size={15} color={C.cyan} style={{ marginRight: 8 }} />
+                  <Text style={{ color: C.cyan, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Verify The Caller</Text>
+                </View>
+                <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>{report.caller_check}</Text>
+              </GlassCard>
+            ) : result.official_callback_number ? (
+              <GlassCard accentColor={C.cyan} style={{ marginBottom: 24 }}>
+                <Text style={{ color: 'rgba(255,255,255,0.5)', fontSize: 11, marginBottom: 6, letterSpacing: 1, textTransform: 'uppercase' }}>Official Helpline</Text>
+                <Text style={{ color: C.cyan, fontSize: 20, fontWeight: '700' }}>{result.official_callback_number}</Text>
+                <Text style={{ color: 'rgba(255,255,255,0.4)', fontSize: 12, marginTop: 4 }}>Call this number to verify — not the number they gave you.</Text>
+              </GlassCard>
+            ) : null}
+
+            {/* Tactic tags */}
             {result.tactics_detected && result.tactics_detected.filter(t => t !== 'none_detected').length > 0 && (
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 12, gap: 6 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 16, gap: 6 }}>
                 {result.tactics_detected.filter(t => t !== 'none_detected').map((tactic, i) => (
                   <View key={i} style={{ backgroundColor: 'rgba(255,61,113,0.12)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,61,113,0.3)' }}>
                     <Text style={{ color: C.rose, fontSize: 10, fontWeight: '600', textTransform: 'capitalize' }}>
@@ -1451,150 +1591,226 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                 ))}
               </View>
             )}
-          </GlassCard>
-        ) : null}
 
-        {/* What This Means For You */}
-        {result.means_for_you ? (
-          <GlassCard accentColor={color} style={{ marginBottom: 16 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10, justifyContent: 'space-between' }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <Ionicons name="person" size={15} color={color} style={{ marginRight: 8 }} />
-                <Text style={{ color, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>What This Means For You</Text>
-              </View>
-              <TouchableOpacity onPress={() => setShowLangSheet(true)} style={{ padding: 4, backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 12 }}>
-                <Ionicons name="language" size={16} color="#fff" />
-              </TouchableOpacity>
-            </View>
-            {isTranslating ? (
-              <ActivityIndicator size="small" color={color} style={{ marginVertical: 10 }} />
-            ) : (
-              <Text style={{ color: '#fff', fontSize: 14, lineHeight: 22 }}>
-                {translatedMeans || result.means_for_you}
+            {/* More details toggle */}
+            <TouchableOpacity
+              onPress={() => setShowMoreDetails(!showMoreDetails)}
+              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 12, backgroundColor: 'rgba(255,255,255,0.04)', borderRadius: 12, marginBottom: 16 }}
+            >
+              <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, fontWeight: '600', marginRight: 6 }}>
+                {showMoreDetails ? 'Hide Details' : 'More Details'}
               </Text>
-            )}
-          </GlassCard>
-        ) : null}
+              <Ionicons name={showMoreDetails ? 'chevron-up' : 'chevron-down'} size={14} color="rgba(255,255,255,0.6)" />
+            </TouchableOpacity>
 
-        {/* How To Verify Safely */}
-        {result.how_to_verify && result.how_to_verify.length > 0 && (
-          <GlassCard accentColor={C.green} style={{ marginBottom: 16 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
-              <Ionicons name="shield-checkmark" size={15} color={C.green} style={{ marginRight: 8 }} />
-              <Text style={{ color: C.green, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>How To Verify Safely</Text>
-            </View>
-            {result.how_to_verify.map((step, i) => (
-              <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
-                <Text style={{ color: C.green, marginRight: 8, fontWeight: '700', fontSize: 14, minWidth: 18 }}>{i + 1}.</Text>
-                <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{step}</Text>
+            {showMoreDetails && (
+              <View>
+                {/* What they might do next */}
+                {result.next_tactics && result.next_tactics.length > 0 && (
+                  <GlassCard accentColor={C.rose} style={{ marginBottom: 16 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Ionicons name="trending-up" size={15} color={C.rose} style={{ marginRight: 8 }} />
+                      <Text style={{ color: C.rose, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>What They Might Do Next</Text>
+                    </View>
+                    {result.next_tactics.map((tactic, i) => (
+                      <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
+                        <Text style={{ color: C.rose, marginRight: 8, fontSize: 14, marginTop: 1 }}>!</Text>
+                        <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{tactic}</Text>
+                      </View>
+                    ))}
+                  </GlassCard>
+                )}
+                {/* Recommended action */}
+                {result.recommended_action ? (
+                  <GlassCard accentColor={C.cyan} style={{ marginBottom: 16 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Ionicons name="checkmark-circle" size={15} color={C.cyan} style={{ marginRight: 8 }} />
+                      <Text style={{ color: C.cyan, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Recommended Action</Text>
+                    </View>
+                    <Text style={{ color: '#fff', fontSize: 14, lineHeight: 21 }}>{result.recommended_action}</Text>
+                  </GlassCard>
+                ) : null}
+                {/* Live policy web check */}
+                {result.live_policy_check?.checked && (
+                  <GlassCard
+                    accentColor={result.live_policy_check.policy_allows === false ? C.rose : result.live_policy_check.policy_allows === true ? C.green : C.gold}
+                    style={{ marginBottom: 16 }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Ionicons name="globe-outline" size={15} color={C.cyan} style={{ marginRight: 8 }} />
+                      <Text style={{ color: C.cyan, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Live Web Verification</Text>
+                      <View style={{ marginLeft: 'auto', backgroundColor: 'rgba(0,212,255,0.1)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
+                        <Text style={{ color: C.cyan, fontSize: 9, fontWeight: '700' }}>TAVILY AI</Text>
+                      </View>
+                    </View>
+                    {result.live_policy_check.verdict_text ? (
+                      <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 13, lineHeight: 20, marginBottom: 10 }}>{result.live_policy_check.verdict_text}</Text>
+                    ) : null}
+                    {result.live_policy_check.source_url ? (
+                      <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }} onPress={() => Linking.openURL(result.live_policy_check!.source_url!)}>
+                        <Ionicons name="link-outline" size={13} color={C.cyan} style={{ marginRight: 5 }} />
+                        <Text style={{ color: C.cyan, fontSize: 12, textDecorationLine: 'underline', flex: 1 }} numberOfLines={1}>
+                          {result.live_policy_check.source_label || result.live_policy_check.source_url}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </GlassCard>
+                )}
               </View>
-            ))}
-          </GlassCard>
-        )}
-
-        <TouchableOpacity 
-          onPress={() => setShowMoreDetails(!showMoreDetails)}
-          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 12, backgroundColor: 'rgba(255,255,255,0.04)', borderRadius: 12, marginBottom: 16 }}
-        >
-          <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, fontWeight: '600', marginRight: 6 }}>
-            {showMoreDetails ? 'Hide Details' : 'More Details'}
-          </Text>
-          <Ionicons name={showMoreDetails ? 'chevron-up' : 'chevron-down'} size={14} color="rgba(255,255,255,0.6)" />
-        </TouchableOpacity>
-
-        {showMoreDetails && (
+            )}
+          </View>
+        ) : (
+          /* ── LEGACY LAYOUT (fallback when no report) ──────────────────────── */
           <View>
-            {/* Why flagged */}
-            {result.why_flagged.length > 0 && (
+            {/* Analysis Summary */}
+            {(result.plain_english || result.deterministic_explanation) ? (
+              <GlassCard accentColor={C.violet} style={{ marginBottom: 16 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                  <Ionicons name="hardware-chip" size={15} color={C.violet} style={{ marginRight: 8 }} />
+                  <Text style={{ color: C.violet, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Analysis Summary</Text>
+                  {result.qwen_available && (
+                    <View style={{ marginLeft: 8, backgroundColor: 'rgba(140,82,255,0.15)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
+                      <Text style={{ color: C.violet, fontSize: 9, fontWeight: '700' }}>AI ENHANCED</Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={{ color: 'rgba(255,255,255,0.88)', fontSize: 13, lineHeight: 21 }}>
+                  {result.plain_english || result.deterministic_explanation}
+                </Text>
+                {result.tactics_detected && result.tactics_detected.filter(t => t !== 'none_detected').length > 0 && (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 12, gap: 6 }}>
+                    {result.tactics_detected.filter(t => t !== 'none_detected').map((tactic, i) => (
+                      <View key={i} style={{ backgroundColor: 'rgba(255,61,113,0.12)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,61,113,0.3)' }}>
+                        <Text style={{ color: C.rose, fontSize: 10, fontWeight: '600', textTransform: 'capitalize' }}>
+                          {tactic.replace(/_/g, ' ')}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </GlassCard>
+            ) : null}
+
+            {/* What This Means For You */}
+            {result.means_for_you ? (
               <GlassCard accentColor={color} style={{ marginBottom: 16 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 14 }}>
-                  <Ionicons name="alert-circle" size={15} color={color} style={{ marginRight: 8 }} />
-                  <Text style={{ color, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Why Flagged</Text>
-                </View>
-                {result.why_flagged.map((f, i) => (
-                  <View key={i} style={{ flexDirection: 'row', marginBottom: 10, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: color }}>
-                    <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1, fontStyle: 'italic' }}>{f}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10, justifyContent: 'space-between' }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <Ionicons name="person" size={15} color={color} style={{ marginRight: 8 }} />
+                    <Text style={{ color, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>What This Means For You</Text>
                   </View>
-                ))}
-              </GlassCard>
-            )}
-
-            {/* What They Might Do Next */}
-            {result.next_tactics && result.next_tactics.length > 0 && (
-              <GlassCard accentColor={C.rose} style={{ marginBottom: 16 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
-                  <Ionicons name="trending-up" size={15} color={C.rose} style={{ marginRight: 8 }} />
-                  <Text style={{ color: C.rose, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>What They Might Do Next</Text>
-                </View>
-                {result.next_tactics.map((tactic, i) => (
-                  <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
-                    <Text style={{ color: C.rose, marginRight: 8, fontSize: 14, marginTop: 1 }}>!</Text>
-                    <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{tactic}</Text>
-                  </View>
-                ))}
-              </GlassCard>
-            )}
-
-            {/* Recommended action */}
-            {result.recommended_action ? (
-              <GlassCard accentColor={C.cyan} style={{ marginBottom: 16 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
-                  <Ionicons name="checkmark-circle" size={15} color={C.cyan} style={{ marginRight: 8 }} />
-                  <Text style={{ color: C.cyan, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Recommended Action</Text>
-                </View>
-                <Text style={{ color: '#fff', fontSize: 14, lineHeight: 21 }}>{result.recommended_action}</Text>
-              </GlassCard>
-            ) : null}
-
-            {/* Live Policy Fact-Check */}
-            {result.live_policy_check?.checked && (
-              <GlassCard
-                accentColor={result.live_policy_check.policy_allows === false ? C.rose : result.live_policy_check.policy_allows === true ? C.green : C.gold}
-                style={{ marginBottom: 16 }}
-              >
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
-                  <Ionicons name="globe-outline" size={15} color={C.cyan} style={{ marginRight: 8 }} />
-                  <Text style={{ color: C.cyan, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Live Web Verification</Text>
-                  <View style={{ marginLeft: 'auto', backgroundColor: 'rgba(0,212,255,0.1)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
-                    <Text style={{ color: C.cyan, fontSize: 9, fontWeight: '700' }}>TAVILY AI</Text>
-                  </View>
-                </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
-                  <View style={{
-                    paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12,
-                    backgroundColor: result.live_policy_check.policy_allows === false ? 'rgba(255,61,113,0.15)' : result.live_policy_check.policy_allows === true ? 'rgba(52,199,89,0.15)' : 'rgba(255,170,0,0.15)',
-                  }}>
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: result.live_policy_check.policy_allows === false ? C.rose : result.live_policy_check.policy_allows === true ? C.green : C.gold }}>
-                      {result.live_policy_check.policy_allows === false ? '⛔ POLICY PROHIBITS THIS' : result.live_policy_check.policy_allows === true ? '✅ POLICY ALLOWS THIS' : '⚠️ POLICY UNCLEAR'}
-                    </Text>
-                  </View>
-                  <Text style={{ color: 'rgba(255,255,255,0.35)', fontSize: 10, marginLeft: 8 }}>
-                    {Math.round((result.live_policy_check.confidence || 0) * 100)}% conf
-                  </Text>
-                </View>
-                {result.live_policy_check.verdict_text ? (
-                  <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 13, lineHeight: 20, marginBottom: 10 }}>{result.live_policy_check.verdict_text}</Text>
-                ) : null}
-                {result.live_policy_check.source_url ? (
-                  <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }} onPress={() => Linking.openURL(result.live_policy_check!.source_url!)}>
-                    <Ionicons name="link-outline" size={13} color={C.cyan} style={{ marginRight: 5 }} />
-                    <Text style={{ color: C.cyan, fontSize: 12, textDecorationLine: 'underline', flex: 1 }} numberOfLines={1}>
-                      {result.live_policy_check.source_label || result.live_policy_check.source_url}
-                    </Text>
-                    <Ionicons name="open-outline" size={13} color={C.cyan} style={{ marginLeft: 4 }} />
+                  <TouchableOpacity onPress={() => setShowLangSheet(true)} style={{ padding: 4, backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 12 }}>
+                    <Ionicons name="language" size={16} color="#fff" />
                   </TouchableOpacity>
-                ) : null}
+                </View>
+                {isTranslating ? (
+                  <ActivityIndicator size="small" color={color} style={{ marginVertical: 10 }} />
+                ) : (
+                  <Text style={{ color: '#fff', fontSize: 14, lineHeight: 22 }}>
+                    {translatedReportText || result.means_for_you}
+                  </Text>
+                )}
+              </GlassCard>
+            ) : null}
+
+            {/* How To Verify Safely */}
+            {result.how_to_verify && result.how_to_verify.length > 0 && (
+              <GlassCard accentColor={C.green} style={{ marginBottom: 16 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                  <Ionicons name="shield-checkmark" size={15} color={C.green} style={{ marginRight: 8 }} />
+                  <Text style={{ color: C.green, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>How To Verify Safely</Text>
+                </View>
+                {result.how_to_verify.map((step, i) => (
+                  <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
+                    <Text style={{ color: C.green, marginRight: 8, fontWeight: '700', fontSize: 14, minWidth: 18 }}>{i + 1}.</Text>
+                    <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{step}</Text>
+                  </View>
+                ))}
               </GlassCard>
             )}
 
-            {/* Official callback */}
-            {result.official_callback_number ? (
-              <GlassCard accentColor={C.cyan} style={{ marginBottom: 24 }}>
-                <Text style={{ color: 'rgba(255,255,255,0.5)', fontSize: 11, marginBottom: 6, letterSpacing: 1, textTransform: 'uppercase' }}>Official Helpline</Text>
-                <Text style={{ color: C.cyan, fontSize: 20, fontWeight: '700' }}>{result.official_callback_number}</Text>
-                <Text style={{ color: 'rgba(255,255,255,0.4)', fontSize: 12, marginTop: 4 }}>Call this number to verify — not the number they gave you.</Text>
-              </GlassCard>
-            ) : null}
+            <TouchableOpacity
+              onPress={() => setShowMoreDetails(!showMoreDetails)}
+              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 12, backgroundColor: 'rgba(255,255,255,0.04)', borderRadius: 12, marginBottom: 16 }}
+            >
+              <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13, fontWeight: '600', marginRight: 6 }}>
+                {showMoreDetails ? 'Hide Details' : 'More Details'}
+              </Text>
+              <Ionicons name={showMoreDetails ? 'chevron-up' : 'chevron-down'} size={14} color="rgba(255,255,255,0.6)" />
+            </TouchableOpacity>
+
+            {showMoreDetails && (
+              <View>
+                {result.why_flagged.length > 0 && (
+                  <GlassCard accentColor={color} style={{ marginBottom: 16 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 14 }}>
+                      <Ionicons name="alert-circle" size={15} color={color} style={{ marginRight: 8 }} />
+                      <Text style={{ color, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Why Flagged</Text>
+                    </View>
+                    {result.why_flagged.map((f, i) => (
+                      <View key={i} style={{ flexDirection: 'row', marginBottom: 10, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: color }}>
+                        <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1, fontStyle: 'italic' }}>{f}</Text>
+                      </View>
+                    ))}
+                  </GlassCard>
+                )}
+                {result.next_tactics && result.next_tactics.length > 0 && (
+                  <GlassCard accentColor={C.rose} style={{ marginBottom: 16 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Ionicons name="trending-up" size={15} color={C.rose} style={{ marginRight: 8 }} />
+                      <Text style={{ color: C.rose, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>What They Might Do Next</Text>
+                    </View>
+                    {result.next_tactics.map((tactic, i) => (
+                      <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
+                        <Text style={{ color: C.rose, marginRight: 8, fontSize: 14, marginTop: 1 }}>!</Text>
+                        <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{tactic}</Text>
+                      </View>
+                    ))}
+                  </GlassCard>
+                )}
+                {result.recommended_action ? (
+                  <GlassCard accentColor={C.cyan} style={{ marginBottom: 16 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Ionicons name="checkmark-circle" size={15} color={C.cyan} style={{ marginRight: 8 }} />
+                      <Text style={{ color: C.cyan, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Recommended Action</Text>
+                    </View>
+                    <Text style={{ color: '#fff', fontSize: 14, lineHeight: 21 }}>{result.recommended_action}</Text>
+                  </GlassCard>
+                ) : null}
+                {result.live_policy_check?.checked && (
+                  <GlassCard
+                    accentColor={result.live_policy_check.policy_allows === false ? C.rose : result.live_policy_check.policy_allows === true ? C.green : C.gold}
+                    style={{ marginBottom: 16 }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+                      <Ionicons name="globe-outline" size={15} color={C.cyan} style={{ marginRight: 8 }} />
+                      <Text style={{ color: C.cyan, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Live Web Verification</Text>
+                      <View style={{ marginLeft: 'auto', backgroundColor: 'rgba(0,212,255,0.1)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 }}>
+                        <Text style={{ color: C.cyan, fontSize: 9, fontWeight: '700' }}>TAVILY AI</Text>
+                      </View>
+                    </View>
+                    {result.live_policy_check.verdict_text ? (
+                      <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 13, lineHeight: 20, marginBottom: 10 }}>{result.live_policy_check.verdict_text}</Text>
+                    ) : null}
+                    {result.live_policy_check.source_url ? (
+                      <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }} onPress={() => Linking.openURL(result.live_policy_check!.source_url!)}>
+                        <Ionicons name="link-outline" size={13} color={C.cyan} style={{ marginRight: 5 }} />
+                        <Text style={{ color: C.cyan, fontSize: 12, textDecorationLine: 'underline', flex: 1 }} numberOfLines={1}>
+                          {result.live_policy_check.source_label || result.live_policy_check.source_url}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </GlassCard>
+                )}
+                {result.official_callback_number ? (
+                  <GlassCard accentColor={C.cyan} style={{ marginBottom: 24 }}>
+                    <Text style={{ color: 'rgba(255,255,255,0.5)', fontSize: 11, marginBottom: 6, letterSpacing: 1, textTransform: 'uppercase' }}>Official Helpline</Text>
+                    <Text style={{ color: C.cyan, fontSize: 20, fontWeight: '700' }}>{result.official_callback_number}</Text>
+                    <Text style={{ color: 'rgba(255,255,255,0.4)', fontSize: 12, marginTop: 4 }}>Call this number to verify — not the number they gave you.</Text>
+                  </GlassCard>
+                ) : null}
+              </View>
+            )}
           </View>
         )}
 
