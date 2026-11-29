@@ -879,29 +879,112 @@ export async function analyzeCall(params: {
 }
 
 
-export async function translateText(text: string, targetLang: string): Promise<string> {
-  const url = `${apiBaseUrl}/api/translate`;
+// ── Language code map: app lang codes → MyMemory langpair codes ──────────────
+const MM_LANG_MAP: Record<string, string> = {
+  hi: 'hi-IN',
+  bn: 'bn-IN',
+  te: 'te-IN',
+  mr: 'mr-IN',
+  ta: 'ta-IN',
+  ur: 'ur-PK',
+  gu: 'gu-IN',
+  kn: 'kn-IN',
+  ml: 'ml-IN',
+  pa: 'pa-IN',
+  or: 'or-IN',
+};
+
+// Split text into chunks of at most maxLen chars, breaking at sentence boundaries
+function chunkText(text: string, maxLen = 450): string[] {
+  if (text.length <= maxLen) return [text];
+  const chunks: string[] = [];
+  // Try to split on sentence-ending punctuation followed by whitespace
+  const sentenceRe = /[.!?।]\s+/g;
+  let last = 0;
+  let current = '';
+  let match: RegExpExecArray | null;
+  while ((match = sentenceRe.exec(text)) !== null) {
+    const seg = text.slice(last, match.index + match[0].length);
+    if ((current + seg).length > maxLen && current.length > 0) {
+      chunks.push(current.trimEnd());
+      current = seg;
+    } else {
+      current += seg;
+    }
+    last = match.index + match[0].length;
+  }
+  // remainder
+  const tail = text.slice(last);
+  if (tail.length > 0) {
+    if ((current + tail).length > maxLen && current.length > 0) {
+      chunks.push(current.trimEnd());
+      chunks.push(tail);
+    } else {
+      current += tail;
+      chunks.push(current.trimEnd());
+    }
+  } else if (current.length > 0) {
+    chunks.push(current.trimEnd());
+  }
+  // Safety: if any single chunk is still too long, hard-split it
+  const result: string[] = [];
+  for (const c of chunks) {
+    if (c.length <= maxLen) { result.push(c); continue; }
+    for (let i = 0; i < c.length; i += maxLen) result.push(c.slice(i, i + maxLen));
+  }
+  return result;
+}
+
+const MM_REJECTED_PREFIXES = [
+  'MYMEMORY WARNING',
+  'QUERY LENGTH LIMIT',
+  'PLEASE SELECT',
+  'YOU USED ALL AVAILABLE',
+  'INVALID LANGUAGE PAIR',
+];
+
+function isMMRejected(t: string): boolean {
+  const up = t.trim().toUpperCase();
+  return MM_REJECTED_PREFIXES.some(p => up.startsWith(p));
+}
+
+// Translate a single chunk via MyMemory directly from the device
+async function translateChunk(chunk: string, mmTarget: string): Promise<string> {
+  const encoded = encodeURIComponent(chunk);
+  const url = `https://api.mymemory.translated.net/get?q=${encoded}&langpair=en-US|${mmTarget}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000); // 20s timeout
-  return fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}),
-    },
-    body: JSON.stringify({ text, target_lang: targetLang }),
-    signal: controller.signal,
-  })
-    .then(async (response) => {
-      clearTimeout(timer);
-      if (!response.ok) throw new Error(`Translation failed (HTTP ${response.status})`);
-      const data = await response.json();
-      return data.translated_text || text;
-    })
-    .catch((err) => {
-      clearTimeout(timer);
-      throw err; // propagate so CallAnalyzerScreen can show Alert
-    });
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const r = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!r.ok) return chunk; // network error — return original segment
+    const data = await r.json();
+    const t: string = data?.responseData?.translatedText || '';
+    if (t && !isMMRejected(t)) return t;
+    return chunk; // fallback: original segment
+  } catch {
+    clearTimeout(timer);
+    return chunk;
+  }
+}
+
+/**
+ * Translate `text` to `targetLang` entirely on the device — no server round-trip.
+ * Calls MyMemory directly from the user's phone IP (never blocked unlike cloud IPs).
+ * Long texts are split into ≤450-char chunks and re-joined after translation.
+ */
+export async function translateText(text: string, targetLang: string): Promise<string> {
+  if (!text || !text.trim()) return text;
+  const mmTarget = MM_LANG_MAP[targetLang] ?? `${targetLang}-${targetLang.toUpperCase()}`;
+  const chunks = chunkText(text, 450);
+  // Translate up to 4 chunks in parallel to stay fast without hammering the API
+  const translated: string[] = [];
+  for (let i = 0; i < chunks.length; i += 4) {
+    const batch = chunks.slice(i, i + 4);
+    const results = await Promise.all(batch.map(c => translateChunk(c, mmTarget)));
+    translated.push(...results);
+  }
+  return translated.join(' ');
 }
 
 // ── Outlook / Office 365 API ──────────────────────────────────────────────────
