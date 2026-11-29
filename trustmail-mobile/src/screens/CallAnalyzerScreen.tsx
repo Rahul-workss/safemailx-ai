@@ -1339,6 +1339,8 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [showLangSheet, setShowLangSheet] = useState(false);
   const [translatedReportText, setTranslatedReportText] = useState<string | null>(null);
+  // Separate translated state for "What This Means For You" card
+  const [translatedMeansText, setTranslatedMeansText] = useState<string | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
 
   const SUPPORTED_LANGS = [
@@ -1356,10 +1358,10 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
     { code: 'or', name: 'Odia' }
   ];
 
-  // Build full report text for translation (all sections combined)
+  // Build full report text for translation (all report sections, excluding means_for_you)
   const buildFullReportText = (): string => {
     const r = result.report;
-    if (!r) return result.means_for_you || '';
+    if (!r) return '';
     const parts: string[] = [];
     if (r.summary) parts.push(r.summary);
     r.findings?.forEach(f => {
@@ -1375,18 +1377,30 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
   const handleTranslate = async (langCode: string) => {
     setShowLangSheet(false);
     if (langCode === 'en') {
+      // Reset both — back to English originals
       setTranslatedReportText(null);
+      setTranslatedMeansText(null);
       return;
     }
-    const textToTranslate = buildFullReportText();
-    if (!textToTranslate) return;
     setIsTranslating(true);
     try {
-      const translated = await translateText(textToTranslate, langCode);
-      setTranslatedReportText(translated);
+      // Always translate means_for_you if present — this is the primary card users see
+      const meansText = result.means_for_you || '';
+      const reportText = buildFullReportText();
+
+      // Run both translations in parallel for speed
+      const tasks: Promise<string>[] = [];
+      if (meansText) tasks.push(translateText(meansText, langCode));
+      else tasks.push(Promise.resolve(''));
+      if (reportText) tasks.push(translateText(reportText, langCode));
+      else tasks.push(Promise.resolve(''));
+
+      const [translatedMeans, translatedReport] = await Promise.all(tasks);
+      if (meansText) setTranslatedMeansText(translatedMeans);
+      if (reportText) setTranslatedReportText(translatedReport);
     } catch (e) {
       console.error(e);
-      Alert.alert('Translation failed', 'Could not translate text.');
+      Alert.alert('Translation failed', 'Could not translate. Please try again.');
     } finally {
       setIsTranslating(false);
     }
@@ -1695,7 +1709,7 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
             {result.means_for_you ? (
               <GlassCard accentColor={color} style={{ marginBottom: 16 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10, justifyContent: 'space-between' }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
                     <Ionicons name="person" size={15} color={color} style={{ marginRight: 8 }} />
                     <Text style={{ color, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>What This Means For You</Text>
                   </View>
@@ -1703,11 +1717,18 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                     <Ionicons name="language" size={16} color="#fff" />
                   </TouchableOpacity>
                 </View>
-                {isTranslating ? (
+                {translatedMeansText && !isTranslating ? (
+                  <View style={{ backgroundColor: 'rgba(255,255,255,0.04)', borderRadius: 10, padding: 10, marginBottom: 8 }}>
+                    <Text style={{ color: 'rgba(255,255,255,0.4)', fontSize: 10, fontWeight: '600', letterSpacing: 1, marginBottom: 6 }}>TRANSLATED</Text>
+                    <Text style={{ color: '#fff', fontSize: 14, lineHeight: 22 }}>
+                      {translatedMeansText}
+                    </Text>
+                  </View>
+                ) : isTranslating ? (
                   <ActivityIndicator size="small" color={color} style={{ marginVertical: 10 }} />
                 ) : (
                   <Text style={{ color: '#fff', fontSize: 14, lineHeight: 22 }}>
-                    {translatedReportText || result.means_for_you}
+                    {result.means_for_you}
                   </Text>
                 )}
               </GlassCard>
