@@ -1338,7 +1338,18 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
   // Minimal UI & Translation state
   const [showMoreDetails, setShowMoreDetails] = useState(false);
   const [showLangSheet, setShowLangSheet] = useState(false);
-  const [translatedReportText, setTranslatedReportText] = useState<string | null>(null);
+  const [translatedReport, setTranslatedReport] = useState<{
+    headline: string;
+    summary: string;
+    findings: string[];
+    impact: string;
+    actions: string[];
+    ifAlreadyShared: string[];
+    callerCheck: string;
+    howToVerify: string[];
+    legacySummary: string;
+    legacyWhyFlagged: string[];
+  } | null>(null);
   // Separate translated state for "What This Means For You" card
   const [translatedMeansText, setTranslatedMeansText] = useState<string | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
@@ -1358,49 +1369,79 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
     { code: 'or', name: 'Odia' }
   ];
 
-  // Build full report text for translation (all report sections, excluding means_for_you)
-  const buildFullReportText = (): string => {
-    const r = result.report;
-    if (!r) return '';
-    const parts: string[] = [];
-    if (r.summary) parts.push(r.summary);
-    r.findings?.forEach(f => {
-      if (f.policy_basis) parts.push(f.policy_basis);
-      if (f.risk_mechanism) parts.push(f.risk_mechanism);
-      if (f.assessment) parts.push(f.assessment);
-    });
-    if (r.impact) parts.push(r.impact);
-    r.actions?.forEach((a, i) => parts.push(`${i + 1}. ${a}`));
-    return parts.join('\n\n');
-  };
-
   const handleTranslate = async (langCode: string) => {
     setShowLangSheet(false);
     if (langCode === 'en') {
       // Reset both — back to English originals
-      setTranslatedReportText(null);
+      setTranslatedReport(null);
       setTranslatedMeansText(null);
       return;
     }
     setIsTranslating(true);
     try {
-      // Always translate means_for_you if present — this is the primary card users see
+      const r = result.report;
       const meansText = result.means_for_you || '';
-      const reportText = buildFullReportText();
 
-      // Run both translations in parallel for speed
-      const tasks: Promise<string>[] = [];
-      if (meansText) tasks.push(translateText(meansText, langCode));
-      else tasks.push(Promise.resolve(''));
-      if (reportText) tasks.push(translateText(reportText, langCode));
-      else tasks.push(Promise.resolve(''));
+      const translateOpt = (text?: string | null) =>
+        text && text.trim() ? translateText(text, langCode) : Promise.resolve('');
 
-      const [translatedMeans, translatedReport] = await Promise.all(tasks);
-      if (meansText) setTranslatedMeansText(translatedMeans);
-      if (reportText) setTranslatedReportText(translatedReport);
+      const translateList = async (items?: string[]) => {
+        if (!items || items.length === 0) return [] as string[];
+        const clean = items.map(s => s.replace(/\n+/g, ' ').trim()).filter(Boolean);
+        if (clean.length === 0) return [] as string[];
+        const joined = await translateText(clean.join('\n'), langCode);
+        const lines = joined.split('\n').map(s => s.trim()).filter(Boolean);
+        return lines.length > 0 ? lines : [joined];
+      };
+
+      const findingTexts = (r?.findings || []).map(f =>
+        [f.policy_basis, f.risk_mechanism, f.assessment].filter(Boolean).join('\n\n')
+      );
+
+      const legacySummarySrc = result.plain_english || result.deterministic_explanation || '';
+
+      const [
+        meansOut,
+        headlineOut,
+        summaryOut,
+        findingsOut,
+        impactOut,
+        actionsOut,
+        sharedOut,
+        callerOut,
+        verifyOut,
+        legacySummaryOut,
+        legacyFlagsOut,
+      ] = await Promise.all([
+        translateOpt(meansText),
+        translateOpt(r?.headline),
+        r?.summary && r.summary !== r.headline ? translateOpt(r.summary) : Promise.resolve(''),
+        Promise.all(findingTexts.map(ft => translateOpt(ft))),
+        translateOpt(r?.impact),
+        translateList(r?.actions),
+        translateList(r?.if_already_shared),
+        translateOpt(r?.caller_check),
+        translateList(result.how_to_verify),
+        !r ? translateOpt(legacySummarySrc) : Promise.resolve(''),
+        !r ? translateList(result.why_flagged) : Promise.resolve([] as string[]),
+      ]);
+
+      if (meansText) setTranslatedMeansText(meansOut);
+      setTranslatedReport({
+        headline: headlineOut,
+        summary: summaryOut || headlineOut,
+        findings: findingsOut,
+        impact: impactOut,
+        actions: actionsOut,
+        ifAlreadyShared: sharedOut,
+        callerCheck: callerOut,
+        howToVerify: verifyOut,
+        legacySummary: legacySummaryOut,
+        legacyWhyFlagged: legacyFlagsOut,
+      });
     } catch (e) {
       console.error(e);
-      Alert.alert('Translation failed', 'Could not translate. Please try again.');
+      Alert.alert('Translation failed', 'Could not translate. Please check your internet connection and try again.');
     } finally {
       setIsTranslating(false);
     }
@@ -1468,11 +1509,13 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                 </Text>
               </View>
               <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700', lineHeight: 22, marginBottom: 6 }}>
-                {translatedReportText ? translatedReportText.split('\n\n')[0] : report.headline}
+                {translatedReport?.headline || report.headline}
               </Text>
-              <Text style={{ color: 'rgba(255,255,255,0.75)', fontSize: 13, lineHeight: 20 }}>
-                {translatedReportText ? '' : report.summary}
-              </Text>
+              {(translatedReport ? (translatedReport.summary && translatedReport.summary !== translatedReport.headline) : (report.summary && report.summary !== report.headline)) ? (
+                <Text style={{ color: 'rgba(255,255,255,0.75)', fontSize: 13, lineHeight: 20 }}>
+                  {translatedReport ? translatedReport.summary : report.summary}
+                </Text>
+              ) : null}
               {/* Translate button */}
               <TouchableOpacity
                 onPress={() => setShowLangSheet(true)}
@@ -1496,9 +1539,9 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                     Why This Is Flagged
                   </Text>
                 </View>
-                {translatedReportText ? (
+                {translatedReport?.findings?.[fi] ? (
                   <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>
-                    {translatedReportText}
+                    {translatedReport.findings[fi]}
                   </Text>
                 ) : (
                   <>
@@ -1540,7 +1583,9 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                   <Ionicons name="warning" size={15} color={C.gold} style={{ marginRight: 8 }} />
                   <Text style={{ color: C.gold, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Potential Impact</Text>
                 </View>
-                <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>{report.impact}</Text>
+                <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>
+                  {translatedReport?.impact || report.impact}
+                </Text>
               </GlassCard>
             ) : null}
 
@@ -1551,7 +1596,7 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                   <Ionicons name="shield-checkmark" size={15} color={C.green} style={{ marginRight: 8 }} />
                   <Text style={{ color: C.green, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>What To Do Now</Text>
                 </View>
-                {report.actions.map((step, i) => (
+                {(translatedReport?.actions?.length ? translatedReport.actions : report.actions).map((step, i) => (
                   <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
                     <Text style={{ color: C.green, marginRight: 8, fontWeight: '700', fontSize: 14, minWidth: 18 }}>{i + 1}.</Text>
                     <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{step}</Text>
@@ -1567,7 +1612,7 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                   <Ionicons name="alert-circle" size={15} color={C.rose} style={{ marginRight: 8 }} />
                   <Text style={{ color: C.rose, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>If You Already Shared Details</Text>
                 </View>
-                {report.if_already_shared.map((step, i) => (
+                {(translatedReport?.ifAlreadyShared?.length ? translatedReport.ifAlreadyShared : report.if_already_shared).map((step, i) => (
                   <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
                     <Text style={{ color: C.rose, marginRight: 8, fontWeight: '700', fontSize: 14, minWidth: 18 }}>!</Text>
                     <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{step}</Text>
@@ -1583,7 +1628,9 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                   <Ionicons name="call" size={15} color={C.cyan} style={{ marginRight: 8 }} />
                   <Text style={{ color: C.cyan, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Verify The Caller</Text>
                 </View>
-                <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>{report.caller_check}</Text>
+                <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20 }}>
+                  {translatedReport?.callerCheck || report.caller_check}
+                </Text>
               </GlassCard>
             ) : result.official_callback_number ? (
               <GlassCard accentColor={C.cyan} style={{ marginBottom: 24 }}>
@@ -1689,7 +1736,7 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                   )}
                 </View>
                 <Text style={{ color: 'rgba(255,255,255,0.88)', fontSize: 13, lineHeight: 21 }}>
-                  {result.plain_english || result.deterministic_explanation}
+                  {translatedReport?.legacySummary || result.plain_english || result.deterministic_explanation}
                 </Text>
                 {result.tactics_detected && result.tactics_detected.filter(t => t !== 'none_detected').length > 0 && (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: 12, gap: 6 }}>
@@ -1741,7 +1788,7 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                   <Ionicons name="shield-checkmark" size={15} color={C.green} style={{ marginRight: 8 }} />
                   <Text style={{ color: C.green, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>How To Verify Safely</Text>
                 </View>
-                {result.how_to_verify.map((step, i) => (
+                {(translatedReport?.howToVerify?.length ? translatedReport.howToVerify : result.how_to_verify).map((step, i) => (
                   <View key={i} style={{ flexDirection: 'row', marginBottom: 8, alignItems: 'flex-start' }}>
                     <Text style={{ color: C.green, marginRight: 8, fontWeight: '700', fontSize: 14, minWidth: 18 }}>{i + 1}.</Text>
                     <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1 }}>{step}</Text>
@@ -1768,7 +1815,7 @@ function VerdictView({ result, onClose, onRetry }: { result: CallAnalysisResult;
                       <Ionicons name="alert-circle" size={15} color={color} style={{ marginRight: 8 }} />
                       <Text style={{ color, fontSize: 11, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 }}>Why Flagged</Text>
                     </View>
-                    {result.why_flagged.map((f, i) => (
+                    {(translatedReport?.legacyWhyFlagged?.length ? translatedReport.legacyWhyFlagged : result.why_flagged).map((f, i) => (
                       <View key={i} style={{ flexDirection: 'row', marginBottom: 10, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: color }}>
                         <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, lineHeight: 20, flex: 1, fontStyle: 'italic' }}>{f}</Text>
                       </View>
